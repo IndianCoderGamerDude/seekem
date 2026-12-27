@@ -1,1 +1,3 @@
 rdkit==2025.9.2
+fastapi
+uvicorn
