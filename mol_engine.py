@@ -198,7 +198,6 @@ def build_sn2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
             "backside attack is blocked by the double bond/ring. Try an sp³ alkyl halide like CCBr."
         )
 
-
     c_pos = conf.GetAtomPosition(c_idx)
     lg_pos = conf.GetAtomPosition(lg_idx)
     ux, uy, uz = _vec_norm(_vec_sub((lg_pos.x, lg_pos.y, lg_pos.z), (c_pos.x, c_pos.y, c_pos.z)))
@@ -213,13 +212,6 @@ def build_sn2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
         raise ValueError(
             f"'{reagent}' is an electrophile (formal charge +{nu_fc}), not a nucleophile. "
             "Try [OH-], [C-]#N, or [NH3] for SN2."
-        )
-
-    c_atom = mol.GetAtomWithIdx(c_idx)
-    if c_atom.GetIsAromatic() or c_atom.GetHybridization() != Chem.HybridizationType.SP3:
-        raise ValueError(
-            f"Aryl/vinyl halides ({c_atom.GetHybridization().name.lower()} carbon) do not undergo SN2—"
-            "backside attack is blocked by the double bond/ring. Try an sp³ alkyl halide like CCBr."
         )
 
     invert_ids = {n.GetIdx() for n in mol.GetAtomWithIdx(c_idx).GetNeighbors() if n.GetIdx() != lg_idx}
@@ -278,7 +270,6 @@ def build_sn1_reaction(smiles: str = "CC(C)(C)Br", reagent: str = "[OH-]") -> di
             f"Aryl/vinyl halides ({c_atom.GetHybridization().name.lower()} carbon) do not undergo SN1—"
             "the resulting cation is too unstable. Try a tertiary sp³ halide like CC(C)(C)Br."
         )
-
 
     c_pos = conf.GetAtomPosition(c_idx)
     lg_pos = conf.GetAtomPosition(lg_idx)
@@ -385,8 +376,8 @@ def build_e2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
     nu_idx, reag_ids, nu_sym, nu_fc = _append_reagent(r_atoms, bonds, reagent, start_target, away_dir)
     if nu_fc > 0:
         raise ValueError(
-            f"'{reagent}' is an electrophile (formal charge +{nu_fc}), not a nucleophile. "
-            "Try [OH-], [H2O], or [NH3] for SN1."
+            f"'{reagent}' is an electrophile (formal charge +{nu_fc}), not a base/nucleophile for E2. "
+            "Try [OH-], [O-]C, or [NH2-] for E2."
         )
 
     p_atoms = []
@@ -449,8 +440,8 @@ def build_adn_reaction(smiles: str = "CC=O", reagent: str = "[C-]#N") -> dict:
     nu_idx, reag_ids, nu_sym, nu_fc = _append_reagent(r_atoms, bonds, reagent, start_target, away_dir)
     if nu_fc > 0:
         raise ValueError(
-            f"'{reagent}' is an electrophile (formal charge +{nu_fc}), not a nucleophile. "
-            "Try [OH-], [H2O], or [NH3] for SN1."
+            f"'{reagent}' is an electrophile (formal charge +{nu_fc}), not a nucleophile for AdN. "
+            "Try [C-]#N, [OH-], or [NH3] for AdN."
         )
 
     p_atoms = []
