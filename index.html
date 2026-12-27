@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>3D Reaction Visualizer</title>
+  <title>Seekem — 3D Reaction Visualizer</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -178,6 +178,29 @@
   <script type="module">
     import * as THREE from 'three';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    // --- Replace with your live Render URL (no trailing slash) ---
+    const API_BASE = 'https://seekem.onrender.com';
+
+    // Quietly wake up the Render free-tier backend as soon as the page opens
+    fetch(`${API_BASE}/`).catch(() => {});
+
+    function showWakeStatus(message) {
+      const statusEl = document.getElementById('rxnStatus');
+      statusEl.style.display = 'block';
+      statusEl.textContent = message;
+    }
+
+    async function fetchWithWakeNotice(url) {
+      const timer = setTimeout(() => {
+        showWakeStatus('Waking up backend (~30–50s on first load)...');
+      }, 2000);
+      try {
+        return await fetch(url);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
@@ -669,11 +692,15 @@
     async function loadSmiles() {
       const smiles = document.getElementById('smilesInput').value.trim();
       if (!smiles) return;
-      const res = await fetch(`http://127.0.0.1:8000/molecule3d?smiles=${encodeURIComponent(smiles)}`);
-      if (!res.ok) return alert("Invalid SMILES or server error.");
-      isPlaying = false;
-      document.getElementById('playBtn').textContent = 'Play';
-      renderMolecule(await res.json());
+      try {
+        const res = await fetchWithWakeNotice(`${API_BASE}/molecule3d?smiles=${encodeURIComponent(smiles)}`);
+        if (!res.ok) return alert("Invalid SMILES or server error.");
+        isPlaying = false;
+        document.getElementById('playBtn').textContent = 'Play';
+        renderMolecule(await res.json());
+      } catch (err) {
+        showWakeStatus('Could not reach backend. Wait a moment and try again.');
+      }
     }
 
     async function loadReaction() {
@@ -681,16 +708,20 @@
       const smiles = document.getElementById('smilesInput').value.trim() || 'CCBr';
       const reagent = document.getElementById('reagentInput').value.trim() || '[OH-]';
       syncUrlParams(smiles, reagent, rxnType);
-      const res = await fetch(
-        `http://127.0.0.1:8000/reaction?type=${encodeURIComponent(rxnType)}&smiles=${encodeURIComponent(smiles)}&reagent=${encodeURIComponent(reagent)}`
-      );
-      if (!res.ok) {
-        const err = await res.json();
-        return alert(err.detail || "Could not load reaction.");
+      try {
+        const res = await fetchWithWakeNotice(
+          `${API_BASE}/reaction?type=${encodeURIComponent(rxnType)}&smiles=${encodeURIComponent(smiles)}&reagent=${encodeURIComponent(reagent)}`
+        );
+        if (!res.ok) {
+          const err = await res.json();
+          return alert(err.detail || "Could not load reaction.");
+        }
+        isPlaying = false;
+        document.getElementById('playBtn').textContent = 'Play';
+        initReaction(await res.json());
+      } catch (err) {
+        showWakeStatus('Could not reach backend. Wait a moment and try again.');
       }
-      isPlaying = false;
-      document.getElementById('playBtn').textContent = 'Play';
-      initReaction(await res.json());
     }
 
     document.getElementById('loadBtn').addEventListener('click', loadSmiles);
