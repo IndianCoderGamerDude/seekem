@@ -1,0 +1,739 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>3D Reaction Visualizer</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; overflow: hidden; background: #11141a; color: #e6edf3;
+      font-family: system-ui, -apple-system, sans-serif;
+      touch-action: none;
+    }
+
+    #ui {
+      position: absolute; top: 12px; left: 12px; right: 12px; z-index: 10;
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+      background: rgba(22, 27, 34, 0.88); padding: 10px 12px;
+      border-radius: 10px; border: 1px solid #30363d; backdrop-filter: blur(8px);
+      width: fit-content; max-width: calc(100vw - 24px);
+    }
+    .fieldGroup {
+      display: flex; align-items: center; gap: 6px;
+    }
+    input[type="text"] {
+      background: #0d1117; color: #e6edf3; border: 1px solid #30363d;
+      padding: 6px 9px; border-radius: 6px; font-size: 13px; width: 112px;
+    }
+    .fieldLabel { font-size: 12px; color: #8b949e; }
+    button {
+      background: #238636; color: white; border: none; padding: 7px 12px;
+      border-radius: 6px; cursor: pointer; font-weight: 600; font-size: 13px;
+      white-space: nowrap;
+    }
+    button.secondary { background: #1f6feb; }
+    button:hover { opacity: 0.9; }
+    label {
+      font-size: 12px; display: flex; align-items: center; gap: 4px;
+      cursor: pointer; color: #c9d1d9; white-space: nowrap;
+    }
+    select {
+      background: #0d1117; color: #e6edf3; border: 1px solid #30363d;
+      padding: 6px 8px; border-radius: 6px; font-size: 13px;
+    }
+
+    #rxnControls {
+      display: none; align-items: center; gap: 8px;
+      padding-left: 10px; border-left: 1px solid #30363d;
+    }
+    #tSlider { width: 120px; accent-color: #38bdf8; }
+    #tVal { font-family: monospace; font-size: 13px; width: 38px; }
+
+    #bottomBar {
+      position: absolute; bottom: 14px; left: 12px; right: 12px; z-index: 10;
+      display: flex; flex-direction: column; align-items: center; gap: 8px;
+      pointer-events: none;
+    }
+    #milestones {
+      display: none; gap: 6px; flex-wrap: nowrap; overflow-x: auto;
+      max-width: 100%; padding: 2px 4px; pointer-events: auto;
+      -webkit-overflow-scrolling: touch; scrollbar-width: none;
+    }
+    #milestones::-webkit-scrollbar { display: none; }
+    .ms-btn {
+      background: rgba(22, 27, 34, 0.9); color: #c9d1d9; border: 1px solid #30363d;
+      border-radius: 14px; padding: 5px 10px; font-size: 11px; cursor: pointer;
+      font-family: monospace; font-weight: 500; flex-shrink: 0;
+    }
+    .ms-btn:hover, .ms-btn.active {
+      border-color: #38bdf8; color: #7dd3fc; background: rgba(56, 189, 248, 0.14);
+    }
+    #rxnStatus {
+      background: rgba(22, 27, 34, 0.92); border: 1px solid #30363d;
+      padding: 7px 14px; border-radius: 20px; font-size: 12px; color: #7dd3fc;
+      display: none; text-align: center; max-width: calc(100vw - 24px);
+    }
+
+    #energyBox {
+      position: absolute; bottom: 16px; right: 16px; z-index: 10;
+      background: rgba(22, 27, 34, 0.88); border: 1px solid #30363d;
+      border-radius: 10px; padding: 8px 10px; width: 200px; display: none;
+      backdrop-filter: blur(8px);
+    }
+    #energyTitle {
+      font-size: 11px; color: #8b949e; margin-bottom: 4px;
+      display: flex; justify-content: space-between;
+    }
+    #energySvg { width: 100%; height: auto; display: block; }
+
+    #quizBanner {
+      position: absolute; top: 82px; left: 12px; z-index: 10;
+      background: rgba(31, 111, 235, 0.92); color: white;
+      padding: 8px 14px; border-radius: 8px; font-size: 13px; display: none;
+      box-shadow: 0 4px 14px rgba(0,0,0,0.4); max-width: calc(100vw - 24px);
+    }
+
+    /* Tablet & Mobile breakpoints */
+    @media (max-width: 900px) {
+      #ui { width: calc(100vw - 24px); gap: 6px; padding: 8px 10px; }
+      #rxnControls {
+        width: 100%; padding-left: 0; border-left: none;
+        padding-top: 6px; border-top: 1px solid #30363d;
+      }
+      #tSlider { flex: 1; }
+      #energyBox {
+        top: auto; bottom: 96px; right: 12px; width: 150px; padding: 6px 8px;
+      }
+    }
+
+    @media (max-width: 560px) {
+      .fieldGroup { flex: 1 1 42%; min-width: 120px; }
+      input[type="text"] { width: 100%; flex: 1; font-size: 12px; }
+      .fieldLabel { font-size: 11px; }
+      button, select { font-size: 12px; padding: 6px 10px; }
+      #energyBox {
+        bottom: 92px; right: 12px; width: 126px; opacity: 0.92;
+      }
+      #quizBanner { top: auto; bottom: 104px; left: 12px; font-size: 12px; }
+    }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="ui">
+    <div class="fieldGroup">
+      <span class="fieldLabel">Substrate</span>
+      <input id="smilesInput" type="text" value="CCBr" placeholder="e.g. CCBr" />
+    </div>
+    <div class="fieldGroup">
+      <span class="fieldLabel">Reagent</span>
+      <input id="reagentInput" type="text" value="[OH-]" placeholder="e.g. [NO2+], NH3" />
+    </div>
+    <button id="loadBtn">Load 3D</button>
+    <label><input id="chargeMode" type="checkbox" /> Charges</label>
+    <label><input id="orbitalMode" type="checkbox" checked /> Orbitals</label>
+    <label><input id="arrowMode" type="checkbox" checked /> Arrows</label>
+    <label><input id="quizMode" type="checkbox" /> Quiz</label>
+    <select id="rxnType">
+      <option value="sn2">SN2 (Substitution)</option>
+      <option value="sn1">SN1 (Carbocation)</option>
+      <option value="e2">E2 (Elimination)</option>
+      <option value="adn">AdN (Carbonyl C=O)</option>
+      <option value="sear">SEAr (Aromatic Ring)</option>
+    </select>
+    <button id="sn2Btn" class="secondary">Animate</button>
+
+    <div id="rxnControls">
+      <button id="playBtn" class="secondary">Play</button>
+      <input id="tSlider" type="range" min="0" max="1" step="0.005" value="0" />
+      <span id="tVal">0.00</span>
+    </div>
+  </div>
+
+  <div id="quizBanner">Quiz Mode: Tap/click the 3D atom that gets attacked!</div>
+
+  <div id="bottomBar">
+    <div id="milestones"></div>
+    <div id="rxnStatus"></div>
+  </div>
+
+  <div id="energyBox">
+    <div id="energyTitle"><span>Energy Profile</span><span>t →</span></div>
+    <svg id="energySvg" viewBox="0 0 186 82">
+      <line x1="8" y1="74" x2="178" y2="74" stroke="#30363d" stroke-width="1"/>
+      <line x1="8" y1="8" x2="8" y2="74" stroke="#30363d" stroke-width="1"/>
+      <path id="energyPath" fill="none" stroke="#38bdf8" stroke-width="2.2" />
+      <circle id="energyDot" cx="8" cy="50" r="4.5" fill="#fb7185" stroke="#fff" stroke-width="1.2" />
+    </svg>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, window.innerWidth / window.innerHeight, 0.1, 100);
+
+    function fitCameraToScreen() {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      camera.aspect = w / h;
+      const isPortrait = h > w;
+      camera.position.z = isPortrait ? 13.5 : 9.8;
+      camera.updateProjectionMatrix();
+      renderer.setSize(w, h);
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    }
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    document.body.appendChild(renderer.domElement);
+    fitCameraToScreen();
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+
+    scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.1);
+    keyLight.position.set(6, 8, 10);
+    scene.add(keyLight);
+
+    const moleculeGroup = new THREE.Group();
+    scene.add(moleculeGroup);
+
+    const ELEMENT_STYLE = {
+      H:  { color: 0xf0f4f8, radius: 0.24 },
+      C:  { color: 0x3b4252, radius: 0.39 },
+      N:  { color: 0x3b82f6, radius: 0.37 },
+      O:  { color: 0xef4444, radius: 0.36 },
+      S:  { color: 0xeab308, radius: 0.44 },
+      P:  { color: 0xf97316, radius: 0.44 },
+      Br: { color: 0x9f1239, radius: 0.48 },
+      Cl: { color: 0x22c55e, radius: 0.44 },
+      F:  { color: 0x86efac, radius: 0.34 },
+      I:  { color: 0x7e22ce, radius: 0.52 },
+    };
+
+    const MILESTONE_PRESETS = {
+      sn2: [
+        { t: 0.00, label: 'Reactants' },
+        { t: 0.50, label: 'TS [Nu···C···X]' },
+        { t: 1.00, label: 'Products' },
+      ],
+      sn1: [
+        { t: 0.00, label: 'Reactants' },
+        { t: 0.25, label: 'TS1 (C–X break)' },
+        { t: 0.50, label: 'Carbocation (C⁺)' },
+        { t: 0.75, label: 'TS2 (Nu attack)' },
+        { t: 1.00, label: 'Products' },
+      ],
+      e2: [
+        { t: 0.00, label: 'Reactants' },
+        { t: 0.50, label: 'TS (E2 concerted)' },
+        { t: 1.00, label: 'Alkene + H–B' },
+      ],
+      adn: [
+        { t: 0.00, label: 'Reactants' },
+        { t: 0.50, label: 'Bürgi–Dunitz TS' },
+        { t: 1.00, label: 'Alkoxide (C–O⁻)' },
+      ],
+      sear: [
+        { t: 0.00, label: 'Reactants' },
+        { t: 0.25, label: 'TS1 (π → E⁺)' },
+        { t: 0.50, label: 'Wheland σ-Complex' },
+        { t: 0.75, label: 'TS2 (C–H → ring)' },
+        { t: 1.00, label: 'Aromatic Product' },
+      ],
+    };
+
+    function getChargeColor(charge) {
+      const clamped = Math.max(-0.25, Math.min(0.25, charge)) / 0.25;
+      const color = new THREE.Color();
+      if (clamped < 0) color.setRGB(0.85 + 0.6 * clamped, 0.85 + 0.4 * clamped, 1.0);
+      else color.setRGB(1.0, 0.85 - 0.6 * clamped, 0.85 - 0.6 * clamped);
+      return color;
+    }
+
+    function makeBondGroup(order = 1, color = 0x94a3b8, opacity = 1.0) {
+      const group = new THREE.Group();
+      const count = order >= 2.5 ? 3 : order >= 1.4 ? 2 : 1;
+      const radius = count === 1 ? 0.08 : count === 2 ? 0.055 : 0.045;
+      const meshes = [];
+      for (let i = 0; i < count; i++) {
+        const geom = new THREE.CylinderGeometry(radius, radius, 1, 12);
+        const mat = new THREE.MeshStandardMaterial({
+          color, roughness: 0.4, transparent: opacity < 1, opacity
+        });
+        const m = new THREE.Mesh(geom, mat);
+        group.add(m);
+        meshes.push(m);
+      }
+      return { group, meshes, order, count };
+    }
+
+    function updateBondGroup(bondObj, p1, p2) {
+      const dir = new THREE.Vector3().subVectors(p2, p1);
+      const len = Math.max(dir.length(), 0.001);
+      const unitDir = dir.clone().normalize();
+      const mid = new THREE.Vector3().addVectors(p1, p2).multiplyScalar(0.5);
+      const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), unitDir);
+      const ref = Math.abs(unitDir.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
+      const perp = new THREE.Vector3().crossVectors(unitDir, ref).normalize();
+      const { meshes, count } = bondObj;
+      const offsets = count === 1 ? [0] : count === 2 ? [-0.09, 0.09] : [-0.12, 0, 0.12];
+      meshes.forEach((m, i) => {
+        m.scale.set(1, len, 1);
+        m.quaternion.copy(quat);
+        m.position.copy(mid).addScaledVector(perp, offsets[i]);
+      });
+    }
+
+    function makeOrbitalLobes(axisArr, type = 'sigma_star') {
+      const group = new THREE.Group();
+      const colorA = type === 'pi' ? 0x38bdf8 : 0xa78bfa;
+      const colorB = type === 'pi' ? 0xfb7185 : 0x34d399;
+      const lobeGeom = new THREE.SphereGeometry(0.42, 20, 20);
+      lobeGeom.scale(0.68, 1.35, 0.68);
+
+      const lobe1 = new THREE.Mesh(
+        lobeGeom,
+        new THREE.MeshStandardMaterial({ color: colorA, transparent: true, opacity: 0.28, depthWrite: false })
+      );
+      lobe1.position.set(0, 0.62, 0);
+
+      const lobe2 = new THREE.Mesh(
+        lobeGeom,
+        new THREE.MeshStandardMaterial({ color: colorB, transparent: true, opacity: 0.22, depthWrite: false })
+      );
+      lobe2.position.set(0, -0.62, 0);
+
+      group.add(lobe1, lobe2);
+      const axis = new THREE.Vector3(...axisArr).normalize();
+      group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), axis);
+      return group;
+    }
+
+    function makeChargeSprite() {
+      const canvas = document.createElement('canvas');
+      canvas.width = 128; canvas.height = 64;
+      const ctx = canvas.getContext('2d');
+      const tex = new THREE.CanvasTexture(canvas);
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false }));
+      sprite.scale.set(0.95, 0.47, 1);
+      return { sprite, canvas, ctx, tex };
+    }
+
+    function updateChargeSprite(obj, value) {
+      const { ctx, canvas, tex, sprite } = obj;
+      if (Math.abs(value) < 0.05) { sprite.visible = false; return; }
+      sprite.visible = true;
+      let label = '', color = '#e6edf3';
+      if (value <= -0.85) { label = '−1'; color = '#60a5fa'; }
+      else if (value < -0.05) { label = 'δ−'; color = '#93c5fd'; }
+      else if (value >= 0.85) { label = '+1'; color = '#f87171'; }
+      else { label = 'δ+'; color = '#fca5a5'; }
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = 'rgba(13, 17, 23, 0.88)';
+      ctx.beginPath();
+      ctx.roundRect(14, 10, 100, 44, 12);
+      ctx.fill();
+      ctx.fillStyle = color;
+      ctx.font = 'bold 32px system-ui, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, 64, 34);
+      tex.needsUpdate = true;
+    }
+
+    function interpThreePoint(arr, t) {
+      if (t <= 0.5) return arr[0] + (arr[1] - arr[0]) * (t / 0.5);
+      return arr[1] + (arr[2] - arr[1]) * ((t - 0.5) / 0.5);
+    }
+
+    function sampleEnergy(profile, t) {
+      if (!profile || profile.length < 2) return 0.5;
+      const f = t * (profile.length - 1);
+      const i = Math.min(profile.length - 2, Math.floor(f));
+      const frac = f - i;
+      return profile[i] + (profile[i + 1] - profile[i]) * frac;
+    }
+
+    function drawEnergyDiagram(profile) {
+      const box = document.getElementById('energyBox');
+      if (!profile) { box.style.display = 'none'; return; }
+      box.style.display = 'block';
+      const pts = profile.map((e, i) => {
+        const x = 10 + (i / (profile.length - 1)) * 166;
+        const y = 72 - e * 60;
+        return `${i === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
+      }).join(' ');
+      document.getElementById('energyPath').setAttribute('d', pts);
+    }
+
+    function renderMilestones(rxnType) {
+      const box = document.getElementById('milestones');
+      const list = MILESTONE_PRESETS[rxnType] || [];
+      box.innerHTML = '';
+      if (!list.length) { box.style.display = 'none'; return; }
+      box.style.display = 'flex';
+      list.forEach(m => {
+        const btn = document.createElement('button');
+        btn.className = 'ms-btn';
+        btn.dataset.t = m.t;
+        btn.textContent = `t=${m.t.toFixed(2)} ${m.label}`;
+        btn.addEventListener('click', () => {
+          if (quizLocked) return;
+          isPlaying = false;
+          document.getElementById('playBtn').textContent = 'Play';
+          rxnT = m.t;
+          applyReactionFrame(rxnT);
+        });
+        box.appendChild(btn);
+      });
+    }
+
+    // --- Quiz click/tap raycaster ---
+    const raycaster = new THREE.Raycaster();
+    const pointer = new THREE.Vector2();
+    let quizLocked = false;
+
+    window.addEventListener('pointerdown', (e) => {
+      if (!quizLocked || !rxnState || e.target.closest('#ui') || e.target.closest('#bottomBar')) return;
+      pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+      pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hits = raycaster.intersectObjects(rxnState.atomMeshes);
+      if (!hits.length) return;
+      const clickedId = hits[0].object.userData.atomId;
+      const banner = document.getElementById('quizBanner');
+      if (clickedId === rxnState.data.target_atom) {
+        quizLocked = false;
+        banner.style.background = 'rgba(35, 134, 54, 0.94)';
+        banner.textContent = 'Correct! Playing mechanism...';
+        isPlaying = true;
+        document.getElementById('playBtn').textContent = 'Pause';
+        setTimeout(() => { banner.style.display = 'none'; }, 1800);
+      } else {
+        banner.style.background = 'rgba(185, 28, 28, 0.94)';
+        banner.textContent = `Not atom #${clickedId}—look at the δ+ / orbital lobe and try again!`;
+      }
+    });
+
+    // --- Mode 1: Static 3D molecule ---
+    let lastMolecule = null;
+    let rxnState = null;
+    let isPlaying = false;
+    let rxnT = 0;
+
+    function renderMolecule(data) {
+      lastMolecule = data;
+      rxnState = null;
+      quizLocked = false;
+      document.getElementById('quizBanner').style.display = 'none';
+      document.getElementById('rxnControls').style.display = 'none';
+      document.getElementById('rxnStatus').style.display = 'none';
+      document.getElementById('energyBox').style.display = 'none';
+      document.getElementById('milestones').style.display = 'none';
+      moleculeGroup.clear();
+
+      const showCharges = document.getElementById('chargeMode').checked;
+      const center = new THREE.Vector3();
+      data.atoms.forEach(a => center.add(new THREE.Vector3(a.x, a.y, a.z)));
+      center.divideScalar(data.atoms.length);
+      const positions = data.atoms.map(a => new THREE.Vector3(a.x, a.y, a.z).sub(center));
+
+      data.atoms.forEach((atom, i) => {
+        const style = ELEMENT_STYLE[atom.symbol] || { color: 0xd946ef, radius: 0.38 };
+        const sphere = new THREE.Mesh(
+          new THREE.SphereGeometry(style.radius, 32, 32),
+          new THREE.MeshStandardMaterial({
+            color: showCharges ? getChargeColor(atom.charge) : style.color,
+            roughness: 0.3, metalness: 0.1
+          })
+        );
+        sphere.position.copy(positions[i]);
+        moleculeGroup.add(sphere);
+      });
+
+      data.bonds.forEach(b => {
+        const bondObj = makeBondGroup(b.order ?? 1);
+        updateBondGroup(bondObj, positions[b.start], positions[b.end]);
+        moleculeGroup.add(bondObj.group);
+      });
+    }
+
+    // --- Mode 2: Animated reaction ---
+    function initReaction(data) {
+      moleculeGroup.clear();
+      document.getElementById('rxnControls').style.display = 'flex';
+      document.getElementById('rxnStatus').style.display = 'block';
+      drawEnergyDiagram(data.energy_profile);
+      renderMilestones(document.getElementById('rxnType').value);
+
+      const center = new THREE.Vector3();
+      data.reactants.forEach(a => center.add(new THREE.Vector3(a.x, a.y, a.z)));
+      center.divideScalar(data.reactants.length);
+
+      const rPos = data.reactants.map(a => new THREE.Vector3(a.x, a.y, a.z).sub(center));
+      const iPos = data.intermediate ? data.intermediate.map(a => new THREE.Vector3(a.x, a.y, a.z).sub(center)) : null;
+      const pPos = data.products.map(a => new THREE.Vector3(a.x, a.y, a.z).sub(center));
+
+      const atomMeshes = data.reactants.map(atom => {
+        const style = ELEMENT_STYLE[atom.symbol] || { color: 0xd946ef, radius: 0.38 };
+        const mesh = new THREE.Mesh(
+          new THREE.SphereGeometry(style.radius, 32, 32),
+          new THREE.MeshStandardMaterial({ color: style.color, roughness: 0.3, metalness: 0.1 })
+        );
+        mesh.userData.atomId = atom.id;
+        moleculeGroup.add(mesh);
+        return mesh;
+      });
+
+      const bondMeshes = data.bonds.map(b => {
+        const isBreaking =
+          (b.start === data.breaking_bond[0] && b.end === data.breaking_bond[1]) ||
+          (b.start === data.breaking_bond[1] && b.end === data.breaking_bond[0]);
+        const bondObj = makeBondGroup(b.order ?? 1, isBreaking ? 0xfb7185 : 0x94a3b8, 1.0);
+        if (isBreaking) bondObj.meshes.forEach(m => { m.material.transparent = true; });
+        moleculeGroup.add(bondObj.group);
+        return { bondObj, start: b.start, end: b.end, isBreaking };
+      });
+
+      const formingBond = makeBondGroup(1, 0x38bdf8, 0.0);
+      formingBond.meshes.forEach(m => { m.material.transparent = true; });
+      moleculeGroup.add(formingBond.group);
+
+      let orbitalGroup = null;
+      if (data.orbital) {
+        orbitalGroup = makeOrbitalLobes(data.orbital.axis, data.orbital.type);
+        moleculeGroup.add(orbitalGroup);
+      }
+
+      const arrowGroup = new THREE.Group();
+      moleculeGroup.add(arrowGroup);
+
+      const electronPairs = data.electron_transfers.map(tr => {
+        const spheres = [0, 1].map(() => {
+          const s = new THREE.Mesh(
+            new THREE.SphereGeometry(0.11, 16, 16),
+            new THREE.MeshBasicMaterial({ color: 0x7dd3fc })
+          );
+          moleculeGroup.add(s);
+          return s;
+        });
+        return { from: tr.from, to: tr.to, startT: tr.start_t ?? 0.0, endT: tr.end_t ?? 1.0, spheres };
+      });
+
+      const chargeBadges = {};
+      if (data.charge_track) {
+        Object.keys(data.charge_track).forEach(idStr => {
+          const obj = makeChargeSprite();
+          moleculeGroup.add(obj.sprite);
+          chargeBadges[idStr] = obj;
+        });
+      }
+
+      rxnState = { data, rPos, iPos, pPos, atomMeshes, bondMeshes, formingBond, orbitalGroup, arrowGroup, electronPairs, chargeBadges };
+      rxnT = 0;
+      applyReactionFrame(0);
+
+      const banner = document.getElementById('quizBanner');
+      if (document.getElementById('quizMode').checked) {
+        quizLocked = true;
+        isPlaying = false;
+        banner.style.background = 'rgba(31, 111, 235, 0.92)';
+        banner.textContent = 'Quiz Mode: Tap/click the 3D atom that gets attacked!';
+        banner.style.display = 'block';
+      } else {
+        quizLocked = false;
+        banner.style.display = 'none';
+      }
+    }
+
+    function applyReactionFrame(t) {
+      if (!rxnState) return;
+      const { data, rPos, iPos, pPos, atomMeshes, bondMeshes, formingBond, orbitalGroup, arrowGroup, electronPairs, chargeBadges } = rxnState;
+
+      const currentPos = rPos.map((rp, i) => {
+        const pos = new THREE.Vector3();
+        if (iPos) {
+          const inv = 1 - t;
+          const ctrl = new THREE.Vector3()
+            .copy(iPos[i]).multiplyScalar(2)
+            .sub(rp.clone().multiplyScalar(0.5))
+            .sub(pPos[i].clone().multiplyScalar(0.5));
+          pos.addScaledVector(rp, inv * inv).addScaledVector(ctrl, 2 * inv * t).addScaledVector(pPos[i], t * t);
+        } else {
+          pos.lerpVectors(rp, pPos[i], t);
+        }
+        atomMeshes[i].position.copy(pos);
+        return pos;
+      });
+
+      bondMeshes.forEach(b => {
+        updateBondGroup(b.bondObj, currentPos[b.start], currentPos[b.end]);
+        if (b.isBreaking) {
+          const fadeEnd = iPos ? 0.5 : 0.72;
+          const op = Math.max(0, 1 - t / fadeEnd);
+          b.bondObj.meshes.forEach(m => { m.material.opacity = op; m.visible = op > 0.02; });
+        }
+      });
+
+      updateBondGroup(formingBond, currentPos[data.forming_bond[0]], currentPos[data.forming_bond[1]]);
+      const formStart = iPos ? 0.5 : 0.15;
+      const formOp = Math.max(0, (t - formStart) / (1 - formStart));
+      formingBond.meshes.forEach(m => { m.material.opacity = formOp; m.visible = formOp > 0.02; });
+
+      if (orbitalGroup) {
+        orbitalGroup.visible = document.getElementById('orbitalMode').checked && t < 0.75;
+        orbitalGroup.position.copy(currentPos[data.orbital.atom]);
+      }
+
+      arrowGroup.clear();
+      const showArrows = document.getElementById('arrowMode').checked;
+
+      electronPairs.forEach((pair, idx) => {
+        const localT = (t - pair.startT) / (pair.endT - pair.startT);
+        const visible = localT >= 0 && localT <= 1;
+        pair.spheres.forEach(s => { s.visible = visible; });
+        if (!visible) return;
+
+        const start = currentPos[pair.from];
+        const end = currentPos[pair.to];
+        const mid = new THREE.Vector3().addVectors(start, end).multiplyScalar(0.5);
+        mid.y += idx === 0 ? 0.55 : 0.45;
+
+        if (showArrows) {
+          const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
+          const tube = new THREE.Mesh(
+            new THREE.TubeGeometry(curve, 18, 0.025, 6, false),
+            new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45 })
+          );
+          arrowGroup.add(tube);
+        }
+
+        const inv = 1 - localT;
+        const cPos = new THREE.Vector3()
+          .addScaledVector(start, inv * inv)
+          .addScaledVector(mid, 2 * inv * localT)
+          .addScaledVector(end, localT * localT);
+        pair.spheres[0].position.copy(cPos).add(new THREE.Vector3(-0.08, 0.05, 0));
+        pair.spheres[1].position.copy(cPos).add(new THREE.Vector3(0.08, -0.05, 0));
+      });
+
+      if (data.charge_track && chargeBadges) {
+        Object.entries(data.charge_track).forEach(([idStr, track]) => {
+          const idx = parseInt(idStr, 10);
+          const badge = chargeBadges[idStr];
+          const q = interpThreePoint(track, t);
+          badge.sprite.position.copy(currentPos[idx]).add(new THREE.Vector3(0, 0.72, 0));
+          updateChargeSprite(badge, q);
+        });
+      }
+
+      if (data.energy_profile) {
+        const e = sampleEnergy(data.energy_profile, t);
+        const dot = document.getElementById('energyDot');
+        dot.setAttribute('cx', (10 + t * 166).toFixed(1));
+        dot.setAttribute('cy', (72 - e * 60).toFixed(1));
+      }
+
+      document.querySelectorAll('.ms-btn').forEach(btn => {
+        btn.classList.toggle('active', Math.abs(t - parseFloat(btn.dataset.t)) < 0.08);
+      });
+
+      const statusEl = document.getElementById('rxnStatus');
+      if (t < 0.25) statusEl.textContent = data.reactant_label || 'Reactants';
+      else if (t <= 0.75) statusEl.textContent = data.ts_label || 'Transition State';
+      else statusEl.textContent = data.product_label || 'Products';
+
+      document.getElementById('tSlider').value = t;
+      document.getElementById('tVal').textContent = t.toFixed(2);
+    }
+
+    function syncUrlParams(smiles, reagent, rxnType) {
+      const url = new URL(window.location.href);
+      url.searchParams.set('smiles', smiles);
+      url.searchParams.set('reagent', reagent);
+      url.searchParams.set('type', rxnType);
+      window.history.replaceState({}, '', url);
+    }
+
+    async function loadSmiles() {
+      const smiles = document.getElementById('smilesInput').value.trim();
+      if (!smiles) return;
+      const res = await fetch(`http://127.0.0.1:8000/molecule3d?smiles=${encodeURIComponent(smiles)}`);
+      if (!res.ok) return alert("Invalid SMILES or server error.");
+      isPlaying = false;
+      document.getElementById('playBtn').textContent = 'Play';
+      renderMolecule(await res.json());
+    }
+
+    async function loadReaction() {
+      const rxnType = document.getElementById('rxnType').value;
+      const smiles = document.getElementById('smilesInput').value.trim() || 'CCBr';
+      const reagent = document.getElementById('reagentInput').value.trim() || '[OH-]';
+      syncUrlParams(smiles, reagent, rxnType);
+      const res = await fetch(
+        `http://127.0.0.1:8000/reaction?type=${encodeURIComponent(rxnType)}&smiles=${encodeURIComponent(smiles)}&reagent=${encodeURIComponent(reagent)}`
+      );
+      if (!res.ok) {
+        const err = await res.json();
+        return alert(err.detail || "Could not load reaction.");
+      }
+      isPlaying = false;
+      document.getElementById('playBtn').textContent = 'Play';
+      initReaction(await res.json());
+    }
+
+    document.getElementById('loadBtn').addEventListener('click', loadSmiles);
+    document.getElementById('sn2Btn').addEventListener('click', loadReaction);
+    document.getElementById('chargeMode').addEventListener('change', () => lastMolecule && !rxnState && renderMolecule(lastMolecule));
+    document.getElementById('orbitalMode').addEventListener('change', () => rxnState && applyReactionFrame(rxnT));
+    document.getElementById('arrowMode').addEventListener('change', () => rxnState && applyReactionFrame(rxnT));
+    document.getElementById('tSlider').addEventListener('input', e => {
+      if (quizLocked) return;
+      isPlaying = false;
+      document.getElementById('playBtn').textContent = 'Play';
+      rxnT = parseFloat(e.target.value);
+      applyReactionFrame(rxnT);
+    });
+    document.getElementById('playBtn').addEventListener('click', () => {
+      if (quizLocked) return;
+      isPlaying = !isPlaying;
+      document.getElementById('playBtn').textContent = isPlaying ? 'Pause' : 'Play';
+    });
+
+    window.addEventListener('resize', fitCameraToScreen);
+
+    function animate() {
+      requestAnimationFrame(animate);
+      if (rxnState && isPlaying && !quizLocked) {
+        rxnT += 0.006;
+        if (rxnT > 1) rxnT = 0;
+        applyReactionFrame(rxnT);
+      }
+      controls.update();
+      renderer.render(scene, camera);
+    }
+
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('smiles')) document.getElementById('smilesInput').value = params.get('smiles');
+    if (params.get('reagent')) document.getElementById('reagentInput').value = params.get('reagent');
+    if (params.get('type')) {
+      document.getElementById('rxnType').value = params.get('type');
+      loadReaction();
+    } else {
+      loadSmiles();
+    }
+    animate();
+  </script>
+</body>
+</html>
