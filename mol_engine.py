@@ -1,4 +1,6 @@
+import copy
 import math
+from functools import lru_cache
 from rdkit import Chem
 from rdkit.Chem import AllChem, rdMolTransforms
 
@@ -67,7 +69,8 @@ def _rotate_vec(v, src_dir, dst_dir):
     )
 
 
-def _mol_to_atoms_bonds(smiles: str):
+@lru_cache(maxsize=64)
+def _cached_mol_data(smiles: str):
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         raise ValueError(f"Invalid SMILES: {smiles}")
@@ -108,6 +111,12 @@ def _mol_to_atoms_bonds(smiles: str):
     return mol, conf, atoms, bonds
 
 
+def _mol_to_atoms_bonds(smiles: str):
+    mol, conf, atoms, bonds = _cached_mol_data(smiles)
+    # Return copies of the mutable lists/dicts so reactions never mutate the cache
+    return mol, conf, copy.deepcopy(atoms), copy.deepcopy(bonds)
+
+
 def _compute_steric_clash(atoms, reag_ids, ignore_ids) -> float:
     """Computes real 3D van der Waals overlap penalty between reagent and substrate atoms."""
     penalty = 0.0
@@ -120,17 +129,34 @@ def _compute_steric_clash(atoms, reag_ids, ignore_ids) -> float:
             sp = (sa["x"], sa["y"], sa["z"])
             r2 = VDW_RADII.get(sa["symbol"], 1.70)
             dist = _vec_dist(rp, sp)
-            min_allowed = (r1 + r2) * 0.90
+            min_allowed = (r1 + r2) * 1.00
             if dist < min_allowed:
                 overlap = min_allowed - dist
                 penalty += overlap ** 2
     return round(penalty, 3)
 
 
-def _compute_frame_energy(frame_atoms, breaking_bond=None, forming_bond=None) -> float:
-    """Approximates relative energy using real 3D steric repulsion + bond stretch/formation."""
+def _compute_frame_energy(frame_atoms, breaking_bond=None, forming_bond=None, sub_mol=None) -> float:
+    """Computes relative energy using MMFF94 strain (when available) + steric/bond-stretch terms."""
     by_id = {a["id"]: a for a in frame_atoms}
     e = 0.0
+
+    # Add real MMFF94 force-field energy for the substrate geometry if available
+    if sub_mol is not None:
+        try:
+            tmp_mol = Chem.Mol(sub_mol)
+            tmp_conf = tmp_mol.GetConformer()
+            for idx in range(tmp_mol.GetNumAtoms()):
+                if idx in by_id:
+                    tmp_conf.SetAtomPosition(idx, (by_id[idx]["x"], by_id[idx]["y"], by_id[idx]["z"]))
+            props = AllChem.MMFFGetMoleculeProperties(tmp_mol)
+            if props is not None:
+                ff = AllChem.MMFFGetMoleculeForceField(tmp_mol, props)
+                if ff is not None:
+                    e += min(ff.CalcEnergy(), 500.0) * 0.05
+        except Exception:
+            pass
+
     n = len(frame_atoms)
     for i in range(n):
         a1 = frame_atoms[i]
@@ -145,7 +171,6 @@ def _compute_frame_energy(frame_atoms, breaking_bond=None, forming_bond=None) ->
             p2 = (a2["x"], a2["y"], a2["z"])
             r2 = VDW_RADII.get(a2["symbol"], 1.70)
             d = _vec_dist(p1, p2)
-            # Soft repulsion term when atoms crowd inside van der Waals contact
             ratio = (r1 + r2) * 0.65 / max(d, 0.4)
             if ratio > 1.0:
                 e += (ratio - 1.0) ** 2 * 10.0
@@ -165,7 +190,9 @@ def _compute_frame_energy(frame_atoms, breaking_bond=None, forming_bond=None) ->
     return e
 
 
-def _compute_energy_profile(r_atoms, p_atoms, breaking_bond=None, forming_bond=None, i_atoms=None, steps: int = 9):
+def _compute_energy_profile(
+    r_atoms, p_atoms, breaking_bond=None, forming_bond=None, i_atoms=None, sub_mol=None, steps: int = 9
+):
     """Generates a normalized energy profile directly from interpolated 3D frames."""
     raw = []
     for k in range(steps):
@@ -190,7 +217,7 @@ def _compute_energy_profile(r_atoms, p_atoms, breaking_bond=None, forming_bond=N
             }
             for idx in range(len(a_src))
         ]
-        raw.append(_compute_frame_energy(frame, breaking_bond, forming_bond))
+        raw.append(_compute_frame_energy(frame, breaking_bond, forming_bond, sub_mol=sub_mol))
 
     lo, hi = min(raw), max(raw)
     span = (hi - lo) or 1.0
@@ -284,6 +311,23 @@ def _find_cx_bond(mol):
     return None, None
 
 
+def _collect_substituent_ids(mol, c_idx: int, lg_idx: int) -> set:
+    """Collects all atoms belonging to the non-leaving-group substituents on c_idx."""
+    visited = {c_idx, lg_idx}
+    substituent_ids = set()
+    stack = [n.GetIdx() for n in mol.GetAtomWithIdx(c_idx).GetNeighbors() if n.GetIdx() != lg_idx]
+    while stack:
+        curr = stack.pop()
+        if curr in visited:
+            continue
+        visited.add(curr)
+        substituent_ids.add(curr)
+        for nxt in mol.GetAtomWithIdx(curr).GetNeighbors():
+            if nxt.GetIdx() not in visited:
+                stack.append(nxt.GetIdx())
+    return substituent_ids
+
+
 def build_sn2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
     mol, conf, r_atoms, bonds = _mol_to_atoms_bonds(smiles)
     lg_idx, c_idx = _find_cx_bond(mol)
@@ -311,26 +355,26 @@ def build_sn2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
             f"'{reagent}' is an electrophile (formal charge +{nu_fc}), not a nucleophile."
         )
 
-    # Place a test frame at the transition state and measure real 3D steric clash
+    # Check steric clash closer to the transition state (0.85 along nu_delta)
     ts_atoms = []
     for a in r_atoms:
         if a["id"] in reag_ids:
             ts_atoms.append({
                 **a,
-                "x": a["x"] + nu_delta[0] * 0.72,
-                "y": a["y"] + nu_delta[1] * 0.72,
-                "z": a["z"] + nu_delta[2] * 0.72,
+                "x": a["x"] + nu_delta[0] * 0.85,
+                "y": a["y"] + nu_delta[1] * 0.85,
+                "z": a["z"] + nu_delta[2] * 0.85,
             })
         else:
             ts_atoms.append(a)
     clash = _compute_steric_clash(ts_atoms, reag_ids, ignore_ids={c_idx, lg_idx})
-    if clash > 1:
+    if clash > 0.8:
         raise ValueError(
             f"3D steric clash too high (clash score {clash:.2f}) for backside SN2 attack between "
             f"'{smiles}' and '{reagent}'. Try E2 or SN1 instead."
         )
 
-    invert_ids = {n.GetIdx() for n in mol.GetAtomWithIdx(c_idx).GetNeighbors() if n.GetIdx() != lg_idx}
+    invert_ids = _collect_substituent_ids(mol, c_idx, lg_idx)
     p_atoms = []
     for a in r_atoms:
         x, y, z = a["x"], a["y"], a["z"]
@@ -367,7 +411,9 @@ def build_sn2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
             str(c_idx): [max(0.08, q_c0), 0.1, max(0.06, q_c0 * 0.7)],
             str(lg_idx): [min(-0.1, q_lg0), -0.55, -1.0],
         },
-        "energy_profile": _compute_energy_profile(r_atoms, p_atoms, [c_idx, lg_idx], [nu_idx, c_idx]),
+        "energy_profile": _compute_energy_profile(
+            r_atoms, p_atoms, [c_idx, lg_idx], [nu_idx, c_idx], sub_mol=mol
+        ),
         "reactant_label": f"Reactants: {smiles} + {reagent}",
         "ts_label": f"Transition State: [{nu_sym} ··· C ··· {lg_sym}] (steric clash: {clash:.2f})",
         "product_label": f"Products: Substituted + {lg_sym}⁻ (Walden inversion)",
@@ -399,7 +445,7 @@ def build_sn1_reaction(smiles: str = "CC(C)(C)Br", reagent: str = "[OH-]") -> di
     if nu_fc > 0:
         raise ValueError(f"'{reagent}' is an electrophile (formal charge +{nu_fc}), not a nucleophile.")
 
-    flatten_ids = {n.GetIdx() for n in mol.GetAtomWithIdx(c_idx).GetNeighbors() if n.GetIdx() != lg_idx}
+    flatten_ids = _collect_substituent_ids(mol, c_idx, lg_idx)
     i_atoms = []
     for a in r_atoms:
         x, y, z = a["x"], a["y"], a["z"]
@@ -442,7 +488,9 @@ def build_sn1_reaction(smiles: str = "CC(C)(C)Br", reagent: str = "[OH-]") -> di
             str(c_idx): [max(0.1, r_atoms[c_idx]["charge"]), 1.0, 0.08],
             str(lg_idx): [min(-0.1, r_atoms[lg_idx]["charge"]), -1.0, -1.0],
         },
-        "energy_profile": _compute_energy_profile(r_atoms, p_atoms, [c_idx, lg_idx], [nu_idx, c_idx], i_atoms=i_atoms),
+        "energy_profile": _compute_energy_profile(
+            r_atoms, p_atoms, [c_idx, lg_idx], [nu_idx, c_idx], i_atoms=i_atoms, sub_mol=mol
+        ),
         "reactant_label": f"Step 1: {smiles} (C–{lg_sym} heterolysis)",
         "ts_label": f"Intermediate: Planar sp² Carbocation (C⁺) + {lg_sym}⁻",
         "product_label": f"Step 2: {reagent} attacks C⁺ → Product + {lg_sym}⁻",
@@ -515,7 +563,9 @@ def build_e2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
             str(h_beta): [r_atoms[h_beta]["charge"], 0.25, 0.0],
             str(lg_idx): [min(-0.1, r_atoms[lg_idx]["charge"]), -0.55, -1.0],
         },
-        "energy_profile": _compute_energy_profile(r_atoms, p_atoms, [c_alpha, lg_idx], [nu_idx, h_beta]),
+        "energy_profile": _compute_energy_profile(
+            r_atoms, p_atoms, [c_alpha, lg_idx], [nu_idx, h_beta], sub_mol=mol
+        ),
         "reactant_label": f"Reactants: {smiles} + {reagent} (anti-periplanar ~{int(dih_deg)}°)",
         "ts_label": f"Transition State: [{nu_sym}···H···C=C···{lg_sym}]",
         "product_label": f"Products: Alkene (C=C) + H–{nu_sym} + {lg_sym}⁻",
@@ -572,7 +622,9 @@ def build_adn_reaction(smiles: str = "CC=O", reagent: str = "[C-]#N") -> dict:
             str(c_idx): [max(0.2, r_atoms[c_idx]["charge"]), 0.15, 0.08],
             str(o_carb): [min(-0.2, r_atoms[o_carb]["charge"]), -0.6, -1.0],
         },
-        "energy_profile": _compute_energy_profile(r_atoms, p_atoms, [c_idx, o_carb], [nu_idx, c_idx]),
+        "energy_profile": _compute_energy_profile(
+            r_atoms, p_atoms, [c_idx, o_carb], [nu_idx, c_idx], sub_mol=mol
+        ),
         "reactant_label": f"Reactants: {smiles} (C=O) + {reagent}",
         "ts_label": f"Bürgi–Dunitz Attack by {nu_sym} (~107° trajectory)",
         "product_label": "Intermediate: Tetrahedral Alkoxide (C–O⁻)",
@@ -600,7 +652,6 @@ def _select_sear_carbon(mol, r_atoms):
 
     if not candidates:
         return None, None, [], "none"
-    # Most negative partial charge = highest π electron density
     candidates.sort(key=lambda x: x[0])
     q_best, attacked_pos, c_idx, h_idx = candidates[0]
     deloc_ids = [arom_ring[(attacked_pos + d) % 6] for d in (1, 3, 5)]
@@ -655,12 +706,13 @@ def build_sear_reaction(smiles: str = "c1ccccc1", reagent: str = "[NO2+]") -> di
             x, y, z = c_p.x + rx * 3.4 - nx * 1.2, c_p.y + ry * 3.4 - ny * 1.2, c_p.z + rz * 3.4 - nz * 1.2
         p_atoms.append({**a, "x": round(x, 4), "y": round(y, 4), "z": round(z, 4)})
 
+    q_h0 = r_atoms[h_idx]["charge"]
     charge_track = {
         str(e_idx): [float(e_fc), 0.0, 0.0],
-        str(h_idx): [0.0, 0.3, 1.0],
+        str(h_idx): [q_h0, (q_h0 + 1.0) / 2.0, 1.0],
     }
     for d_id in deloc_ids:
-        charge_track[str(d_id)] = [0.0, 0.35, 0.0]
+        charge_track[str(d_id)] = [r_atoms[d_id]["charge"], 0.35, r_atoms[d_id]["charge"]]
 
     return {
         "reactants": r_atoms,
@@ -676,7 +728,9 @@ def build_sear_reaction(smiles: str = "c1ccccc1", reagent: str = "[NO2+]") -> di
             {"from": h_idx, "to": c_idx, "start_t": 0.55, "end_t": 0.80},
         ],
         "charge_track": charge_track,
-        "energy_profile": _compute_energy_profile(r_atoms, p_atoms, [c_idx, h_idx], [e_idx, c_idx], i_atoms=i_atoms),
+        "energy_profile": _compute_energy_profile(
+            r_atoms, p_atoms, [c_idx, h_idx], [e_idx, c_idx], i_atoms=i_atoms, sub_mol=mol
+        ),
         "reactant_label": f"Step 1: {smiles} + {reagent} ({reason})",
         "ts_label": f"Intermediate: Arenium σ-Complex (δ⁺ delocalized) with {e_sym}",
         "product_label": "Step 2: Deprotonation restores aromatic ring + H⁺",
@@ -685,6 +739,37 @@ def build_sear_reaction(smiles: str = "c1ccccc1", reagent: str = "[NO2+]") -> di
 
 def build_reaction(rxn_type: str, smiles: str, reagent: str = "[OH-]") -> dict:
     rxn_type = rxn_type.lower()
+
+    if rxn_type == "auto":
+        mol = Chem.MolFromSmiles(smiles)
+        reag = Chem.MolFromSmiles(reagent)
+        if mol is None or reag is None:
+            raise ValueError("Invalid substrate or reagent SMILES.")
+
+        has_arom = any(a.GetIsAromatic() for a in mol.GetAtoms())
+        reag_fc = sum(a.GetFormalCharge() for a in reag.GetAtoms())
+        if has_arom and reag_fc > 0:
+            return build_sear_reaction(smiles, reagent)
+
+        has_co = any(
+            b.GetBondTypeAsDouble() == 2.0
+            and {b.GetBeginAtom().GetSymbol(), b.GetEndAtom().GetSymbol()} == {"C", "O"}
+            for b in mol.GetBonds()
+        )
+        if has_co and reag_fc <= 0:
+            return build_adn_reaction(smiles, reagent)
+
+        # For alkyl halides, try SN2 first; fall back to E2 or SN1 if sterically blocked
+        try:
+            return build_sn2_reaction(smiles, reagent)
+        except ValueError as sn2_err:
+            if "steric clash" in str(sn2_err).lower():
+                try:
+                    return build_e2_reaction(smiles, reagent)
+                except ValueError:
+                    return build_sn1_reaction(smiles, reagent)
+            raise
+
     if rxn_type == "sn2":
         return build_sn2_reaction(smiles, reagent)
     if rxn_type == "sn1":
