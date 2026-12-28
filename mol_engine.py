@@ -343,6 +343,13 @@ def build_sn2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
             "backside attack is blocked by the double bond/ring."
         )
 
+    carbon_neighbors = sum(1 for n in c_atom.GetNeighbors() if n.GetSymbol() == "C")
+    if carbon_neighbors >= 3:
+        raise ValueError(
+            f"Tertiary substrate '{smiles}' (3° carbon) does not undergo backside SN2—"
+            "try E2 or SN1 instead."
+        )
+
     c_pos = conf.GetAtomPosition(c_idx)
     lg_pos = conf.GetAtomPosition(lg_idx)
     ux, uy, uz = _vec_norm(_vec_sub((lg_pos.x, lg_pos.y, lg_pos.z), (c_pos.x, c_pos.y, c_pos.z)))
@@ -372,7 +379,7 @@ def build_sn2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
             ts_atoms.append(a)
     alpha_h_ids = {n.GetIdx() for n in mol.GetAtomWithIdx(c_idx).GetNeighbors() if n.GetSymbol() == "H"}
     clash = _compute_steric_clash(ts_atoms, reag_ids, ignore_ids={c_idx, lg_idx} | alpha_h_ids)
-    if clash > 0.8:
+    if clash > 2.0:
         raise ValueError(
             f"3D steric clash too high (clash score {clash:.2f}) for backside SN2 attack between "
             f"'{smiles}' and '{reagent}'. Try E2 or SN1 instead."
@@ -779,7 +786,8 @@ def build_reaction(rxn_type: str, smiles: str, reagent: str = "[OH-]") -> dict:
         try:
             return build_sn2_reaction(smiles, reagent)
         except ValueError as sn2_err:
-            if "steric clash" in str(sn2_err).lower():
+            err_msg = str(sn2_err).lower()
+            if "steric clash" in err_msg or "tertiary" in err_msg:
                 try:
                     return build_e2_reaction(smiles, reagent)
                 except ValueError:
