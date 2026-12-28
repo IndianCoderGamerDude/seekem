@@ -120,7 +120,7 @@ def _compute_steric_clash(atoms, reag_ids, ignore_ids) -> float:
             sp = (sa["x"], sa["y"], sa["z"])
             r2 = VDW_RADII.get(sa["symbol"], 1.70)
             dist = _vec_dist(rp, sp)
-            min_allowed = (r1 + r2) * 0.72
+            min_allowed = (r1 + r2) * 0.90
             if dist < min_allowed:
                 overlap = min_allowed - dist
                 penalty += overlap ** 2
@@ -324,7 +324,7 @@ def build_sn2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
         else:
             ts_atoms.append(a)
     clash = _compute_steric_clash(ts_atoms, reag_ids, ignore_ids={c_idx, lg_idx})
-    if clash > 2.2:
+    if clash > 1:
         raise ValueError(
             f"3D steric clash too high (clash score {clash:.2f}) for backside SN2 attack between "
             f"'{smiles}' and '{reagent}'. Try E2 or SN1 instead."
