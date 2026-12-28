@@ -128,7 +128,7 @@ def _compute_steric_clash(atoms, reag_ids, ignore_ids) -> float:
             sp = (sa["x"], sa["y"], sa["z"])
             r2 = VDW_RADII.get(sa["symbol"], 1.70)
             dist = _vec_dist(rp, sp)
-            min_allowed = (r1 + r2) * 1.00
+            min_allowed = (r1 + r2) * 0.82
             if dist < min_allowed:
                 overlap = min_allowed - dist
                 penalty += overlap ** 2
