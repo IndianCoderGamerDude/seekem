@@ -529,7 +529,7 @@ def build_e2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
     ux_h, uy_h, uz_h = _vec_norm(_vec_sub((hb_p.x, hb_p.y, hb_p.z), (cb_p.x, cb_p.y, cb_p.z)))
     ux_x, uy_x, uz_x = _vec_norm(_vec_sub((lg_p.x, lg_p.y, lg_p.z), (ca_p.x, ca_p.y, ca_p.z)))
 
-    start_target = (hb_p.x + ux_h * 2.4, hb_p.y + uy_h * 2.4, hb_p.z + uz_h * 2.4)
+    start_target = (hb_p.x + ux_h * 1.65, hb_p.y + uy_h * 1.65, hb_p.z + uz_h * 1.65)
     away_dir = (ux_h, uy_h, uz_h)
     nu_idx, reag_ids, nu_sym, nu_fc = _append_reagent(r_atoms, bonds, reagent, start_target, away_dir)
     if nu_fc > 0:
@@ -541,7 +541,7 @@ def build_e2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
         if a["id"] == lg_idx:
             x, y, z = ca_p.x + ux_x * 3.8, ca_p.y + uy_x * 3.8, ca_p.z + uz_x * 3.8
         elif a["id"] == h_beta:
-            x, y, z = hb_p.x + ux_h * 1.4, hb_p.y + uy_h * 1.4, hb_p.z + uz_h * 1.4
+            x, y, z = hb_p.x + ux_h * 0.65, hb_p.y + uy_h * 0.65, hb_p.z + uz_h * 0.65
         p_atoms.append({**a, "x": round(x, 4), "y": round(y, 4), "z": round(z, 4)})
 
     lg_sym = mol.GetAtomWithIdx(lg_idx).GetSymbol()
