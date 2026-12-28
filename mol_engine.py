@@ -370,7 +370,8 @@ def build_sn2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
             })
         else:
             ts_atoms.append(a)
-    clash = _compute_steric_clash(ts_atoms, reag_ids, ignore_ids={c_idx, lg_idx})
+    alpha_h_ids = {n.GetIdx() for n in mol.GetAtomWithIdx(c_idx).GetNeighbors() if n.GetSymbol() == "H"}
+    clash = _compute_steric_clash(ts_atoms, reag_ids, ignore_ids={c_idx, lg_idx} | alpha_h_ids)
     if clash > 0.8:
         raise ValueError(
             f"3D steric clash too high (clash score {clash:.2f}) for backside SN2 attack between "
