@@ -1,8 +1,8 @@
-# Seekem — 3D Organic Chemistry Reaction Visualizer
+# Seekhem — 3D Organic Chemistry Reaction Visualizer
 
 An interactive 3D web app for visualizing organic chemistry reaction mechanisms in the browser using **RDKit**, **FastAPI**, and **Three.js**.
 
-**[Live Demo](https://indiancodergamerdude.github.io/seekem/)** *(note: first load can take \~30–50s while Render wakes up)*
+**[Live Demo](https://indiancodergamerdude.github.io/seekhem/)** *(note: first load can take \~30–50s while Render wakes up)*
 
 ![Seekem SN2 Demo](asset/seekem-example-1.gif)
 
@@ -28,8 +28,8 @@ An interactive 3D web app for visualizing organic chemistry reaction mechanisms 
 ### 1. Clone the repo
 
 ```bash
-git clone https://github.com/indiancodergamerdude/seekem.git
-cd seekem
+git clone https://github.com/indiancodergamerdude/seekhem.git
+cd seekhem
 ```
 
 ### 2. Install dependencies
@@ -59,7 +59,7 @@ Then double-click **`index.html`** to open it in your browser.
 ## Project Structure
 
 ```text
-seekem/
+seekhem/
 ├── index.html        # Three.js 3D frontend & UI
 ├── server.py         # FastAPI backend (/molecule3d, /reaction)
 ├── mol_engine.py     # RDKit geometry, orbital, and mechanism logic
