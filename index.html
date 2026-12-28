@@ -143,6 +143,7 @@
     <label><input id="arrowMode" type="checkbox" checked /> Arrows</label>
     <label><input id="quizMode" type="checkbox" /> Quiz</label>
     <select id="rxnType">
+      <option value="auto">Auto (Predict)</option>
       <option value="sn2">SN2 (Substitution)</option>
       <option value="sn1">SN1 (Carbocation)</option>
       <option value="e2">E2 (Elimination)</option>
@@ -519,10 +520,15 @@
         return mesh;
       });
 
+      const breakingList = data.breaking_bonds || (data.breaking_bond ? [data.breaking_bond] : []);
+      const isBondInList = (b, list) =>
+        list.some(pair =>
+          (b.start === pair[0] && b.end === pair[1]) ||
+          (b.start === pair[1] && b.end === pair[0])
+        );
+
       const bondMeshes = data.bonds.map(b => {
-        const isBreaking =
-          (b.start === data.breaking_bond[0] && b.end === data.breaking_bond[1]) ||
-          (b.start === data.breaking_bond[1] && b.end === data.breaking_bond[0]);
+        const isBreaking = isBondInList(b, breakingList);
         const bondObj = makeBondGroup(b.order ?? 1, isBreaking ? 0xfb7185 : 0x94a3b8, 1.0);
         if (isBreaking) bondObj.meshes.forEach(m => { m.material.transparent = true; });
         moleculeGroup.add(bondObj.group);
