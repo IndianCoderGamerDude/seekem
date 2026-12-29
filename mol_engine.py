@@ -331,6 +331,13 @@ def _collect_substituent_ids(mol, c_idx: int, lg_idx: int) -> set:
     return substituent_ids
 
 
+def _nu_charge_track(nu_fc: int, nu_raw_q: float):
+    """Returns [start, mid, end] formal/partial charges for anionic or neutral nucleophiles."""
+    q0 = -1.0 if nu_fc < 0 else nu_raw_q
+    q1 = 0.0 if nu_fc < 0 else 1.0
+    return [q0, round((q0 + q1) / 2.0, 2), q1]
+
+
 def build_sn2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
     mol, conf, r_atoms, bonds = _mol_to_atoms_bonds(smiles)
     lg_idx, c_idx = _find_cx_bond(mol)
@@ -365,7 +372,6 @@ def build_sn2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
             f"'{reagent}' is an electrophile (formal charge +{nu_fc}), not a nucleophile."
         )
 
-    # Check steric clash closer to the transition state (0.85 along nu_delta)
     ts_atoms = []
     for a in r_atoms:
         if a["id"] in reag_ids:
@@ -402,13 +408,13 @@ def build_sn2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
     lg_sym = mol.GetAtomWithIdx(lg_idx).GetSymbol()
     q_c0 = r_atoms[c_idx]["charge"]
     q_lg0 = r_atoms[lg_idx]["charge"]
-    q_nu0 = -1.0 if nu_fc < 0 else r_atoms[nu_idx]["charge"]
-    q_nu1 = 0.0 if nu_fc < 0 else 1.0
     breaking_bonds = [[c_idx, lg_idx]]
 
     return {
+        "type": "sn2",
         "reactants": r_atoms,
         "products": p_atoms,
+        "stages": [r_atoms, p_atoms],
         "bonds": bonds,
         "breaking_bond": breaking_bonds[0],
         "breaking_bonds": breaking_bonds,
@@ -420,7 +426,7 @@ def build_sn2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
             {"from": c_idx, "to": lg_idx},
         ],
         "charge_track": {
-            str(nu_idx): [q_nu0, (q_nu0 + q_nu1) / 2, q_nu1],
+            str(nu_idx): _nu_charge_track(nu_fc, r_atoms[nu_idx]["charge"]),
             str(c_idx): [max(0.08, q_c0), 0.1, max(0.06, q_c0 * 0.7)],
             str(lg_idx): [min(-0.1, q_lg0), -0.55, -1.0],
         },
@@ -480,14 +486,15 @@ def build_sn1_reaction(smiles: str = "CC(C)(C)Br", reagent: str = "[OH-]") -> di
         p_atoms.append({**a, "x": round(x, 4), "y": round(y, 4), "z": round(z, 4)})
 
     lg_sym = mol.GetAtomWithIdx(lg_idx).GetSymbol()
-    q_nu0 = -1.0 if nu_fc < 0 else r_atoms[nu_idx]["charge"]
-    q_nu1 = 0.0 if nu_fc < 0 else 1.0
+    q_nu_track = _nu_charge_track(nu_fc, r_atoms[nu_idx]["charge"])
     breaking_bonds = [[c_idx, lg_idx]]
 
     return {
+        "type": "sn1",
         "reactants": r_atoms,
         "intermediate": i_atoms,
         "products": p_atoms,
+        "stages": [r_atoms, i_atoms, p_atoms],
         "bonds": bonds,
         "breaking_bond": breaking_bonds[0],
         "breaking_bonds": breaking_bonds,
@@ -499,7 +506,7 @@ def build_sn1_reaction(smiles: str = "CC(C)(C)Br", reagent: str = "[OH-]") -> di
             {"from": nu_idx, "to": c_idx, "start_t": 0.55, "end_t": 0.95},
         ],
         "charge_track": {
-            str(nu_idx): [q_nu0, q_nu0, q_nu1],
+            str(nu_idx): [q_nu_track[0], q_nu_track[0], q_nu_track[2]],
             str(c_idx): [max(0.1, r_atoms[c_idx]["charge"]), 1.0, 0.08],
             str(lg_idx): [min(-0.1, r_atoms[lg_idx]["charge"]), -1.0, -1.0],
         },
@@ -563,8 +570,10 @@ def build_e2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
     breaking_bonds = [[c_alpha, lg_idx], [c_beta, h_beta]]
 
     return {
+        "type": "e2",
         "reactants": r_atoms,
         "products": p_atoms,
+        "stages": [r_atoms, p_atoms],
         "bonds": bonds,
         "breaking_bond": breaking_bonds[0],
         "breaking_bonds": breaking_bonds,
@@ -577,7 +586,7 @@ def build_e2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
             {"from": c_alpha, "to": lg_idx},
         ],
         "charge_track": {
-            str(nu_idx): [-1.0 if nu_fc < 0 else r_atoms[nu_idx]["charge"], -0.5, 0.0],
+            str(nu_idx): _nu_charge_track(nu_fc, r_atoms[nu_idx]["charge"]),
             str(h_beta): [r_atoms[h_beta]["charge"], 0.25, 0.0],
             str(lg_idx): [min(-0.1, r_atoms[lg_idx]["charge"]), -0.55, -1.0],
         },
@@ -590,56 +599,126 @@ def build_e2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
     }
 
 
-def build_adn_reaction(smiles: str = "CC=O", reagent: str = "[C-]#N") -> dict:
-    mol, conf, r_atoms, bonds = _mol_to_atoms_bonds(smiles)
-    c_idx, o_carb = None, None
+def _find_carbonyl(mol):
+    """Returns (c_idx, o_carb, is_acyl_deriv) for the first C=O bond."""
     for bond in mol.GetBonds():
         if bond.GetBondTypeAsDouble() == 2.0:
             a1, a2 = bond.GetBeginAtom(), bond.GetEndAtom()
             if {a1.GetSymbol(), a2.GetSymbol()} == {"C", "O"}:
                 c_idx = a1.GetIdx() if a1.GetSymbol() == "C" else a2.GetIdx()
                 o_carb = a2.GetIdx() if a1.GetSymbol() == "C" else a1.GetIdx()
-                break
+                is_acyl = any(
+                    n.GetIdx() != o_carb and n.GetSymbol() in ("O", "N", "Cl", "Br")
+                    for n in mol.GetAtomWithIdx(c_idx).GetNeighbors()
+                )
+                return c_idx, o_carb, is_acyl
+    return None, None, False
+
+
+def build_adn_reaction(smiles: str = "CC(=O)C", reagent: str = "[C-]#N") -> dict:
+    mol, conf, r_atoms, bonds = _mol_to_atoms_bonds(smiles)
+    c_idx, o_carb, is_acyl = _find_carbonyl(mol)
     if c_idx is None:
         raise ValueError("No C=O carbonyl bond found for Nucleophilic Addition.")
 
     c_p = conf.GetAtomPosition(c_idx)
     o_p = conf.GetAtomPosition(o_carb)
-    ux, uy, uz = _vec_norm(_vec_sub((o_p.x, o_p.y, o_p.z), (c_p.x, c_p.y, c_p.z)))
+    c_xyz = (c_p.x, c_p.y, c_p.z)
+    u_co = _vec_norm(_vec_sub((o_p.x, o_p.y, o_p.z), c_xyz))
 
-    start_target = (c_p.x - ux * 1.1 + uy * 3.0, c_p.y - uy * 1.1 - ux * 3.0, c_p.z - uz * 1.1)
-    end_target = (c_p.x - ux * 0.5 + uy * 1.38, c_p.y - uy * 0.5 - ux * 1.38, c_p.z - uz * 0.5)
-    nu_delta = _vec_sub(end_target, start_target)
+    # Real carbonyl plane normal from C=O and one adjacent substituent
+    other_n = next(
+        (n.GetIdx() for n in mol.GetAtomWithIdx(c_idx).GetNeighbors() if n.GetIdx() != o_carb),
+        None,
+    )
+    if other_n is not None:
+        np_pos = conf.GetAtomPosition(other_n)
+        v_sub = _vec_sub((np_pos.x, np_pos.y, np_pos.z), c_xyz)
+        n_raw = _vec_cross(u_co, v_sub)
+    else:
+        n_raw = _vec_cross(u_co, (0.0, 0.0, 1.0))
+    if _vec_dot(n_raw, n_raw) < 1e-6:
+        n_raw = _vec_cross(u_co, (1.0, 0.0, 0.0))
+    plane_n = _vec_norm(n_raw)
 
-    away_dir = _vec_norm(_vec_sub(start_target, (c_p.x, c_p.y, c_p.z)))
-    nu_idx, reag_ids, nu_sym, nu_fc = _append_reagent(r_atoms, bonds, reagent, start_target, away_dir)
-    if nu_fc > 0:
-        raise ValueError(f"'{reagent}' is an electrophile (formal charge +{nu_fc}), not a nucleophile for AdN.")
+    # Bürgi–Dunitz ~107° trajectory: sin(107°) along plane normal, cos(107°) away from O
+    sin_bd = math.sin(math.radians(107.0))
+    cos_bd = math.cos(math.radians(107.0))  # negative (~ -0.292)
 
+    # Evaluate both faces (+normal and -normal) and pick the less crowded side
+    best_candidate = None
+    for sign in (1.0, -1.0):
+        atk_dir = _vec_norm((
+            plane_n[0] * sign * sin_bd + u_co[0] * cos_bd,
+            plane_n[1] * sign * sin_bd + u_co[1] * cos_bd,
+            plane_n[2] * sign * sin_bd + u_co[2] * cos_bd,
+        ))
+        start_target = (c_xyz[0] + atk_dir[0] * 3.4, c_xyz[1] + atk_dir[1] * 3.4, c_xyz[2] + atk_dir[2] * 3.4)
+        end_target = (c_xyz[0] + atk_dir[0] * 1.48, c_xyz[1] + atk_dir[1] * 1.48, c_xyz[2] + atk_dir[2] * 1.48)
+        nu_delta = _vec_sub(end_target, start_target)
+
+        cand_atoms = copy.deepcopy(r_atoms)
+        cand_bonds = copy.deepcopy(bonds)
+        nu_idx, reag_ids, nu_sym, nu_fc = _append_reagent(
+            cand_atoms, cand_bonds, reagent, start_target, away_dir=atk_dir
+        )
+        if nu_fc > 0:
+            raise ValueError(f"'{reagent}' is an electrophile (formal charge +{nu_fc}), not a nucleophile for AdN.")
+
+        ts_atoms = [
+            {
+                **a,
+                "x": a["x"] + nu_delta[0],
+                "y": a["y"] + nu_delta[1],
+                "z": a["z"] + nu_delta[2],
+            }
+            if a["id"] in reag_ids else a
+            for a in cand_atoms
+        ]
+        clash = _compute_steric_clash(ts_atoms, reag_ids, ignore_ids={c_idx, o_carb})
+        if best_candidate is None or clash < best_candidate[0]:
+            best_candidate = (clash, cand_atoms, cand_bonds, nu_idx, reag_ids, nu_sym, nu_fc, nu_delta, atk_dir)
+
+    clash, r_atoms, bonds, nu_idx, reag_ids, nu_sym, nu_fc, nu_delta, atk_dir = best_candidate
+
+    # Pyramidalize the carbonyl substituents slightly away from the incoming nucleophile
+    pyram_ids = _collect_substituent_ids(mol, c_idx, o_carb) | {o_carb}
+    push_dir = (-atk_dir[0], -atk_dir[1], -atk_dir[2])
     p_atoms = []
     for a in r_atoms:
         x, y, z = a["x"], a["y"], a["z"]
         if a["id"] in reag_ids:
             x, y, z = x + nu_delta[0], y + nu_delta[1], z + nu_delta[2]
+        elif a["id"] in pyram_ids:
+            x += push_dir[0] * 0.32
+            y += push_dir[1] * 0.32
+            z += push_dir[2] * 0.32
         p_atoms.append({**a, "x": round(x, 4), "y": round(y, 4), "z": round(z, 4)})
 
     breaking_bonds = [[c_idx, o_carb]]
+    product_note = (
+        "Intermediate: Tetrahedral Alkoxide (acyl deriv. — next step eliminates leaving group)"
+        if is_acyl
+        else "Intermediate: Tetrahedral Alkoxide (C–O⁻)"
+    )
 
     return {
+        "type": "adn",
         "reactants": r_atoms,
         "products": p_atoms,
+        "stages": [r_atoms, p_atoms],
         "bonds": bonds,
         "breaking_bond": breaking_bonds[0],
         "breaking_bonds": breaking_bonds,
         "forming_bond": [nu_idx, c_idx],
         "target_atom": c_idx,
-        "orbital": {"atom": c_idx, "axis": list(away_dir), "type": "pi_star"},
+        "orbital": {"atom": c_idx, "axis": list(atk_dir), "type": "pi_star"},
         "electron_transfers": [
             {"from": nu_idx, "to": c_idx},
             {"from": c_idx, "to": o_carb},
         ],
         "charge_track": {
-            str(nu_idx): [-1.0 if nu_fc < 0 else r_atoms[nu_idx]["charge"], -0.5, 0.0],
+            str(nu_idx): _nu_charge_track(nu_fc, r_atoms[nu_idx]["charge"]),
             str(c_idx): [max(0.2, r_atoms[c_idx]["charge"]), 0.15, 0.08],
             str(o_carb): [min(-0.2, r_atoms[o_carb]["charge"]), -0.6, -1.0],
         },
@@ -647,8 +726,8 @@ def build_adn_reaction(smiles: str = "CC=O", reagent: str = "[C-]#N") -> dict:
             r_atoms, p_atoms, breaking_bonds, [nu_idx, c_idx], sub_mol=mol
         ),
         "reactant_label": f"Reactants: {smiles} (C=O) + {reagent}",
-        "ts_label": f"Bürgi–Dunitz Attack by {nu_sym} (~107° trajectory)",
-        "product_label": "Intermediate: Tetrahedral Alkoxide (C–O⁻)",
+        "ts_label": f"Bürgi–Dunitz Attack by {nu_sym} (~107°, clash: {clash:.2f})",
+        "product_label": product_note,
     }
 
 
@@ -738,9 +817,11 @@ def build_sear_reaction(smiles: str = "c1ccccc1", reagent: str = "[NO2+]") -> di
     breaking_bonds = [[c_idx, h_idx]]
 
     return {
+        "type": "sear",
         "reactants": r_atoms,
         "intermediate": i_atoms,
         "products": p_atoms,
+        "stages": [r_atoms, i_atoms, p_atoms],
         "bonds": bonds,
         "breaking_bond": breaking_bonds[0],
         "breaking_bonds": breaking_bonds,
@@ -775,12 +856,8 @@ def build_reaction(rxn_type: str, smiles: str, reagent: str = "[OH-]") -> dict:
         if has_arom and reag_fc > 0:
             return build_sear_reaction(smiles, reagent)
 
-        has_co = any(
-            b.GetBondTypeAsDouble() == 2.0
-            and {b.GetBeginAtom().GetSymbol(), b.GetEndAtom().GetSymbol()} == {"C", "O"}
-            for b in mol.GetBonds()
-        )
-        if has_co and reag_fc <= 0:
+        c_idx, _, _ = _find_carbonyl(mol)
+        if c_idx is not None and reag_fc <= 0:
             return build_adn_reaction(smiles, reagent)
 
         try:
