@@ -147,8 +147,17 @@
       <option value="sn2">SN2 (Substitution)</option>
       <option value="sn1">SN1 (Carbocation)</option>
       <option value="e2">E2 (Elimination)</option>
+      <option value="e1">E1 (Carbocation Elim.)</option>
       <option value="adn">AdN (Carbonyl C=O)</option>
+      <option value="ade">AdE (Alkene C=C)</option>
       <option value="sear">SEAr (Aromatic Ring)</option>
+    </select>
+    <select id="mediumSelect" title="Solvent / pH Medium">
+      <option value="neutral">Neutral</option>
+      <option value="polar_protic">Polar Protic</option>
+      <option value="polar_aprotic">Polar Aprotic</option>
+      <option value="acidic">Acidic</option>
+      <option value="basic">Basic</option>
     </select>
     <button id="sn2Btn" class="secondary">Animate</button>
 
@@ -180,10 +189,8 @@
     import * as THREE from 'three';
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
-    // --- Replace with your live Render URL (no trailing slash) ---
     const API_BASE = 'https://seekem.onrender.com';
 
-    // Quietly wake up the Render free-tier backend as soon as the page opens
     fetch(`${API_BASE}/`).catch(() => {});
 
     function showWakeStatus(message) {
@@ -263,10 +270,24 @@
         { t: 0.50, label: 'TS (E2 concerted)' },
         { t: 1.00, label: 'Alkene + H–B' },
       ],
+      e1: [
+        { t: 0.00, label: 'Reactants' },
+        { t: 0.25, label: 'TS1 (C–X break)' },
+        { t: 0.50, label: 'Carbocation (C⁺)' },
+        { t: 0.75, label: 'TS2 (β-H loss)' },
+        { t: 1.00, label: 'Alkene' },
+      ],
       adn: [
         { t: 0.00, label: 'Reactants' },
         { t: 0.50, label: 'Bürgi–Dunitz TS' },
         { t: 1.00, label: 'Alkoxide (C–O⁻)' },
+      ],
+      ade: [
+        { t: 0.00, label: 'Reactants' },
+        { t: 0.25, label: 'TS1 (π → H⁺)' },
+        { t: 0.50, label: 'Carbocation (C⁺)' },
+        { t: 0.75, label: 'TS2 (X⁻ attack)' },
+        { t: 1.00, label: 'Markovnikov Product' },
       ],
       sear: [
         { t: 0.00, label: 'Reactants' },
@@ -285,24 +306,24 @@
       return color;
     }
 
-    function makeBondGroup(order = 1, color = 0x94a3b8, opacity = 1.0) {
+    function makeBondGroup(order = 1, color = 0x94a3b8, opacity = 1.0, dynamic = false) {
       const group = new THREE.Group();
-      const count = order >= 2.5 ? 3 : order >= 1.4 ? 2 : 1;
-      const radius = count === 1 ? 0.08 : count === 2 ? 0.055 : 0.045;
+      const maxSlots = dynamic ? 3 : (order >= 2.5 ? 3 : order >= 1.4 ? 2 : 1);
+      const radius = maxSlots === 1 ? 0.08 : maxSlots === 2 ? 0.055 : 0.045;
       const meshes = [];
-      for (let i = 0; i < count; i++) {
+      for (let i = 0; i < maxSlots; i++) {
         const geom = new THREE.CylinderGeometry(radius, radius, 1, 12);
         const mat = new THREE.MeshStandardMaterial({
-          color, roughness: 0.4, transparent: opacity < 1, opacity
+          color, roughness: 0.4, transparent: true, opacity
         });
         const m = new THREE.Mesh(geom, mat);
         group.add(m);
         meshes.push(m);
       }
-      return { group, meshes, order, count };
+      return { group, meshes, order, count: maxSlots, dynamic };
     }
 
-    function updateBondGroup(bondObj, p1, p2) {
+    function updateBondGroup(bondObj, p1, p2, currentOrder = null, baseOpacity = 1.0) {
       const dir = new THREE.Vector3().subVectors(p2, p1);
       const len = Math.max(dir.length(), 0.001);
       const unitDir = dir.clone().normalize();
@@ -310,13 +331,39 @@
       const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), unitDir);
       const ref = Math.abs(unitDir.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 0, 1);
       const perp = new THREE.Vector3().crossVectors(unitDir, ref).normalize();
-      const { meshes, count } = bondObj;
-      const offsets = count === 1 ? [0] : count === 2 ? [-0.09, 0.09] : [-0.12, 0, 0.12];
-      meshes.forEach((m, i) => {
-        m.scale.set(1, len, 1);
-        m.quaternion.copy(quat);
-        m.position.copy(mid).addScaledVector(perp, offsets[i]);
-      });
+
+      const { meshes, count, dynamic } = bondObj;
+      if (dynamic && currentOrder !== null) {
+        const visCount = currentOrder > 2.05 ? 3 : currentOrder > 1.05 ? 2 : 1;
+        const offsets = visCount === 1 ? [0] : visCount === 2 ? [-0.08, 0.08] : [-0.12, 0, 0.12];
+
+        const opacities = [
+          currentOrder >= 0.2 ? baseOpacity : 0,
+          Math.max(0, Math.min(1, currentOrder - 1.0)) * baseOpacity,
+          Math.max(0, Math.min(1, currentOrder - 2.0)) * baseOpacity,
+        ];
+
+        meshes.forEach((m, i) => {
+          const op = opacities[i];
+          m.visible = op > 0.02;
+          m.material.opacity = op;
+          if (m.visible) {
+            const slotOffset = offsets[Math.min(i, offsets.length - 1)] || 0;
+            m.scale.set(1, len, 1);
+            m.quaternion.copy(quat);
+            m.position.copy(mid).addScaledVector(perp, slotOffset);
+          }
+        });
+      } else {
+        const offsets = count === 1 ? [0] : count === 2 ? [-0.09, 0.09] : [-0.12, 0, 0.12];
+        meshes.forEach((m, i) => {
+          m.scale.set(1, len, 1);
+          m.quaternion.copy(quat);
+          m.position.copy(mid).addScaledVector(perp, offsets[i]);
+          m.material.opacity = baseOpacity;
+          m.visible = baseOpacity > 0.02;
+        });
+      }
     }
 
     function makeOrbitalLobes(axisArr, type = 'sigma_star') {
@@ -377,8 +424,13 @@
     }
 
     function interpThreePoint(arr, t) {
-      if (t <= 0.5) return arr[0] + (arr[1] - arr[0]) * (t / 0.5);
-      return arr[1] + (arr[2] - arr[1]) * ((t - 0.5) / 0.5);
+      if (!arr || arr.length === 0) return 0;
+      if (arr.length === 1) return arr[0];
+      const nSeg = arr.length - 1;
+      const scaled = t * nSeg;
+      const i = Math.min(Math.floor(scaled), nSeg - 1);
+      const u = scaled - i;
+      return arr[i] + (arr[i + 1] - arr[i]) * u;
     }
 
     function sampleEnergy(profile, t) {
@@ -423,7 +475,6 @@
       });
     }
 
-    // --- Quiz click/tap raycaster ---
     const raycaster = new THREE.Raycaster();
     const pointer = new THREE.Vector2();
     let quizLocked = false;
@@ -450,7 +501,6 @@
       }
     });
 
-    // --- Mode 1: Static 3D molecule ---
     let lastMolecule = null;
     let rxnState = null;
     let isPlaying = false;
@@ -493,23 +543,26 @@
       });
     }
 
-    // --- Mode 2: Animated reaction ---
     function initReaction(data) {
       moleculeGroup.clear();
       document.getElementById('rxnControls').style.display = 'flex';
       document.getElementById('rxnStatus').style.display = 'block';
       drawEnergyDiagram(data.energy_profile);
-      renderMilestones(document.getElementById('rxnType').value);
+      renderMilestones(data.type || document.getElementById('rxnType').value);
+
+      const rawStages = (data.stages && data.stages.length >= 2)
+        ? data.stages
+        : (data.intermediate ? [data.reactants, data.intermediate, data.products] : [data.reactants, data.products]);
 
       const center = new THREE.Vector3();
-      data.reactants.forEach(a => center.add(new THREE.Vector3(a.x, a.y, a.z)));
-      center.divideScalar(data.reactants.length);
+      rawStages[0].forEach(a => center.add(new THREE.Vector3(a.x, a.y, a.z)));
+      center.divideScalar(rawStages[0].length);
 
-      const rPos = data.reactants.map(a => new THREE.Vector3(a.x, a.y, a.z).sub(center));
-      const iPos = data.intermediate ? data.intermediate.map(a => new THREE.Vector3(a.x, a.y, a.z).sub(center)) : null;
-      const pPos = data.products.map(a => new THREE.Vector3(a.x, a.y, a.z).sub(center));
+      const stagesPos = rawStages.map(stage =>
+        stage.map(a => new THREE.Vector3(a.x, a.y, a.z).sub(center))
+      );
 
-      const atomMeshes = data.reactants.map(atom => {
+      const atomMeshes = rawStages[0].map(atom => {
         const style = ELEMENT_STYLE[atom.symbol] || { color: 0xd946ef, radius: 0.38 };
         const mesh = new THREE.Mesh(
           new THREE.SphereGeometry(style.radius, 32, 32),
@@ -527,16 +580,17 @@
           (b.start === pair[1] && b.end === pair[0])
         );
 
+      const bondTrack = data.bond_order_track || {};
       const bondMeshes = data.bonds.map(b => {
         const isBreaking = isBondInList(b, breakingList);
-        const bondObj = makeBondGroup(b.order ?? 1, isBreaking ? 0xfb7185 : 0x94a3b8, 1.0);
-        if (isBreaking) bondObj.meshes.forEach(m => { m.material.transparent = true; });
+        const key = `${Math.min(b.start, b.end)}-${Math.max(b.start, b.end)}`;
+        const track = bondTrack[key] || null;
+        const bondObj = makeBondGroup(b.order ?? 1, isBreaking ? 0xfb7185 : 0x94a3b8, 1.0, !!track);
         moleculeGroup.add(bondObj.group);
-        return { bondObj, start: b.start, end: b.end, isBreaking };
+        return { bondObj, start: b.start, end: b.end, isBreaking, baseOrder: b.order ?? 1, track };
       });
 
-      const formingBond = makeBondGroup(1, 0x38bdf8, 0.0);
-      formingBond.meshes.forEach(m => { m.material.transparent = true; });
+      const formingBond = makeBondGroup(1, 0x38bdf8, 0.0, false);
       moleculeGroup.add(formingBond.group);
 
       let orbitalGroup = null;
@@ -548,11 +602,12 @@
       const arrowGroup = new THREE.Group();
       moleculeGroup.add(arrowGroup);
 
-      const electronPairs = data.electron_transfers.map(tr => {
-        const spheres = [0, 1].map(() => {
+      const electronPairs = (data.electron_transfers || []).map(tr => {
+        const count = tr.count ?? 2;
+        const spheres = Array.from({ length: count }, () => {
           const s = new THREE.Mesh(
             new THREE.SphereGeometry(0.11, 16, 16),
-            new THREE.MeshBasicMaterial({ color: 0x7dd3fc })
+            new THREE.MeshBasicMaterial({ color: count === 1 ? 0xfbbf24 : 0x7dd3fc })
           );
           moleculeGroup.add(s);
           return s;
@@ -569,7 +624,7 @@
         });
       }
 
-      rxnState = { data, rPos, iPos, pPos, atomMeshes, bondMeshes, formingBond, orbitalGroup, arrowGroup, electronPairs, chargeBadges };
+      rxnState = { data, stagesPos, atomMeshes, bondMeshes, formingBond, orbitalGroup, arrowGroup, electronPairs, chargeBadges };
       rxnT = 0;
       applyReactionFrame(0);
 
@@ -588,37 +643,31 @@
 
     function applyReactionFrame(t) {
       if (!rxnState) return;
-      const { data, rPos, iPos, pPos, atomMeshes, bondMeshes, formingBond, orbitalGroup, arrowGroup, electronPairs, chargeBadges } = rxnState;
+      const { data, stagesPos, atomMeshes, bondMeshes, formingBond, orbitalGroup, arrowGroup, electronPairs, chargeBadges } = rxnState;
+      const nSeg = stagesPos.length - 1;
+      const scaled = t * nSeg;
+      const segIdx = Math.min(Math.floor(scaled), nSeg - 1);
+      const u = scaled - segIdx;
 
-      const currentPos = rPos.map((rp, i) => {
-        const pos = new THREE.Vector3();
-        if (iPos) {
-          const inv = 1 - t;
-          const ctrl = new THREE.Vector3()
-            .copy(iPos[i]).multiplyScalar(2)
-            .sub(rp.clone().multiplyScalar(0.5))
-            .sub(pPos[i].clone().multiplyScalar(0.5));
-          pos.addScaledVector(rp, inv * inv).addScaledVector(ctrl, 2 * inv * t).addScaledVector(pPos[i], t * t);
-        } else {
-          pos.lerpVectors(rp, pPos[i], t);
-        }
+      const currentPos = stagesPos[segIdx].map((pStart, i) => {
+        const pos = new THREE.Vector3().lerpVectors(pStart, stagesPos[segIdx + 1][i], u);
         atomMeshes[i].position.copy(pos);
         return pos;
       });
 
       bondMeshes.forEach(b => {
-        updateBondGroup(b.bondObj, currentPos[b.start], currentPos[b.end]);
+        const currentOrder = b.track ? interpThreePoint(b.track, t) : b.baseOrder;
+        let op = 1.0;
         if (b.isBreaking) {
-          const fadeEnd = iPos ? 0.5 : 0.72;
-          const op = Math.max(0, 1 - t / fadeEnd);
-          b.bondObj.meshes.forEach(m => { m.material.opacity = op; m.visible = op > 0.02; });
+          const fadeEnd = nSeg > 1 ? 0.5 : 0.72;
+          op = Math.max(0, 1 - t / fadeEnd);
         }
+        updateBondGroup(b.bondObj, currentPos[b.start], currentPos[b.end], currentOrder, op);
       });
 
-      updateBondGroup(formingBond, currentPos[data.forming_bond[0]], currentPos[data.forming_bond[1]]);
-      const formStart = iPos ? 0.5 : 0.15;
+      const formStart = nSeg > 1 ? 0.5 : 0.15;
       const formOp = Math.max(0, (t - formStart) / (1 - formStart));
-      formingBond.meshes.forEach(m => { m.material.opacity = formOp; m.visible = formOp > 0.02; });
+      updateBondGroup(formingBond, currentPos[data.forming_bond[0]], currentPos[data.forming_bond[1]], 1, formOp);
 
       if (orbitalGroup) {
         orbitalGroup.visible = document.getElementById('orbitalMode').checked && t < 0.75;
@@ -643,7 +692,11 @@
           const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
           const tube = new THREE.Mesh(
             new THREE.TubeGeometry(curve, 18, 0.025, 6, false),
-            new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45 })
+            new THREE.MeshBasicMaterial({
+              color: pair.spheres.length === 1 ? 0xfbbf24 : 0x38bdf8,
+              transparent: true,
+              opacity: 0.45
+            })
           );
           arrowGroup.add(tube);
         }
@@ -653,8 +706,12 @@
           .addScaledVector(start, inv * inv)
           .addScaledVector(mid, 2 * inv * localT)
           .addScaledVector(end, localT * localT);
-        pair.spheres[0].position.copy(cPos).add(new THREE.Vector3(-0.08, 0.05, 0));
-        pair.spheres[1].position.copy(cPos).add(new THREE.Vector3(0.08, -0.05, 0));
+        if (pair.spheres.length === 1) {
+          pair.spheres[0].position.copy(cPos);
+        } else {
+          pair.spheres[0].position.copy(cPos).add(new THREE.Vector3(-0.08, 0.05, 0));
+          pair.spheres[1].position.copy(cPos).add(new THREE.Vector3(0.08, -0.05, 0));
+        }
       });
 
       if (data.charge_track && chargeBadges) {
@@ -679,19 +736,21 @@
       });
 
       const statusEl = document.getElementById('rxnStatus');
-      if (t < 0.25) statusEl.textContent = data.reactant_label || 'Reactants';
-      else if (t <= 0.75) statusEl.textContent = data.ts_label || 'Transition State';
-      else statusEl.textContent = data.product_label || 'Products';
+      const competing = data.competing ? ` · Competing: ${data.competing}` : '';
+      if (t < 0.25) statusEl.textContent = (data.reactant_label || 'Reactants') + competing;
+      else if (t <= 0.75) statusEl.textContent = (data.ts_label || 'Transition State') + competing;
+      else statusEl.textContent = (data.product_label || 'Products') + competing;
 
       document.getElementById('tSlider').value = t;
       document.getElementById('tVal').textContent = t.toFixed(2);
     }
 
-    function syncUrlParams(smiles, reagent, rxnType) {
+    function syncUrlParams(smiles, reagent, rxnType, medium) {
       const url = new URL(window.location.href);
       url.searchParams.set('smiles', smiles);
       url.searchParams.set('reagent', reagent);
       url.searchParams.set('type', rxnType);
+      url.searchParams.set('medium', medium);
       window.history.replaceState({}, '', url);
     }
 
@@ -713,10 +772,11 @@
       const rxnType = document.getElementById('rxnType').value;
       const smiles = document.getElementById('smilesInput').value.trim() || 'CCBr';
       const reagent = document.getElementById('reagentInput').value.trim() || '[OH-]';
-      syncUrlParams(smiles, reagent, rxnType);
+      const medium = document.getElementById('mediumSelect').value || 'neutral';
+      syncUrlParams(smiles, reagent, rxnType, medium);
       try {
         const res = await fetchWithWakeNotice(
-          `${API_BASE}/reaction?type=${encodeURIComponent(rxnType)}&smiles=${encodeURIComponent(smiles)}&reagent=${encodeURIComponent(reagent)}`
+          `${API_BASE}/reaction?type=${encodeURIComponent(rxnType)}&smiles=${encodeURIComponent(smiles)}&reagent=${encodeURIComponent(reagent)}&medium=${encodeURIComponent(medium)}`
         );
         if (!res.ok) {
           const err = await res.json();
@@ -764,6 +824,7 @@
     const params = new URLSearchParams(window.location.search);
     if (params.get('smiles')) document.getElementById('smilesInput').value = params.get('smiles');
     if (params.get('reagent')) document.getElementById('reagentInput').value = params.get('reagent');
+    if (params.get('medium')) document.getElementById('mediumSelect').value = params.get('medium');
     if (params.get('type')) {
       document.getElementById('rxnType').value = params.get('type');
       loadReaction();
