@@ -703,10 +703,15 @@ def build_e2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
     if lg_idx is None:
         raise ValueError("No C–X bond found for E2.")
 
+        # Determine whether to favor Zaitsev (more substituted) or Hofmann (less substituted)
+    is_bulky, _ = _classify_reagent_for_alkyl_halide(reagent)
+
     best = None
-    best_diff = 999.0
+    best_score = -9999.0
     for n in mol.GetAtomWithIdx(c_alpha).GetNeighbors():
         if n.GetSymbol() == "C":
+            # Substitution degree of the resulting alkene carbon (more C neighbors = more substituted)
+            beta_deg = sum(1 for bn in n.GetNeighbors() if bn.GetSymbol() == "C" and bn.GetIdx() != c_alpha)
             for h in n.GetNeighbors():
                 if h.GetSymbol() == "H":
                     try:
@@ -714,9 +719,14 @@ def build_e2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
                         diff = abs(180.0 - dih)
                     except Exception:
                         diff = 90.0
-                    if diff < best_diff:
-                        best_diff = diff
+
+                    # Strong bonus for Zaitsev (small base) or Hofmann (bulky base), plus dihedral tie-breaker
+                    regio_score = (-beta_deg * 100.0) if is_bulky else (beta_deg * 100.0)
+                    score = regio_score - diff
+                    if score > best_score:
+                        best_score = score
                         best = (n.GetIdx(), h.GetIdx(), 180.0 - diff)
+
     if best is None:
         raise ValueError("No β-hydrogen found for E2 elimination.")
     c_beta, h_beta, dih_deg = best
