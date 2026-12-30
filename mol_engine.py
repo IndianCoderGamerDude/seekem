@@ -1231,11 +1231,17 @@ def build_reaction(rxn_type: str, smiles: str, reagent: str = "[OH-]", medium: s
     rxn_type = rxn_type.lower()
     medium = medium.lower()
 
+    reag_profile = classify_reagent(reagent, medium)
+    if not reag_profile["valid"]:
+        raise ValueError(reag_profile["error"])
+
+    # Use stripped active ion for 3D geometry & steric checks; keep `reagent` for UI labels
+    active_reagent = reag_profile["active_smiles"]
+
     if rxn_type == "auto":
         mol = Chem.MolFromSmiles(smiles)
-        reag_profile = classify_reagent(reagent, medium)
-        if mol is None or not reag_profile["valid"]:
-            raise ValueError("Invalid substrate or reagent SMILES.")
+        if mol is None:
+            raise ValueError("Invalid substrate SMILES.")
 
         if reag_profile["is_metal_reducer"]:
             is_vicinal = mol.HasSubstructMatch(Chem.MolFromSmarts("[C]([F,Cl,Br,I])-[C]([F,Cl,Br,I])"))
@@ -1255,7 +1261,9 @@ def build_reaction(rxn_type: str, smiles: str, reagent: str = "[OH-]", medium: s
                 raise ValueError(
                     "SEAr with cationic electrophiles requires acidic/Lewis-acidic conditions, not a basic medium."
                 )
-            return _attach_medium_metadata(build_sear_reaction(smiles, reagent), medium)
+            res = build_sear_reaction(smiles, active_reagent)
+            res["reactant_label"] = res["reactant_label"].replace(active_reagent, reagent, 1)
+            return _attach_medium_metadata(res, medium)
 
         c_idx, _, _ = _find_carbonyl(mol)
         if c_idx is not None and reag_profile["formal_charge"] <= 0:
@@ -1264,11 +1272,15 @@ def build_reaction(rxn_type: str, smiles: str, reagent: str = "[OH-]", medium: s
                     f"'{reagent}' is quenched/decomposed in acidic medium. Switch to neutral or "
                     "basic medium for anionic nucleophilic addition."
                 )
-            return _attach_medium_metadata(build_adn_reaction(smiles, reagent), medium)
+            res = build_adn_reaction(smiles, active_reagent)
+            res["reactant_label"] = res["reactant_label"].replace(active_reagent, reagent, 1)
+            return _attach_medium_metadata(res, medium)
 
         cc_pos, _ = _find_cc_double_bond(mol)
         if cc_pos is not None and reag_profile["formal_charge"] >= 0:
-            return _attach_medium_metadata(build_ade_reaction(smiles, reagent), medium)
+            res = build_ade_reaction(smiles, active_reagent)
+            res["reactant_label"] = res["reactant_label"].replace(active_reagent, reagent, 1)
+            return _attach_medium_metadata(res, medium)
 
         lg_idx, c_alpha = _find_cx_bond(mol)
         if lg_idx is not None:
@@ -1276,31 +1288,34 @@ def build_reaction(rxn_type: str, smiles: str, reagent: str = "[OH-]", medium: s
             is_bulky = reag_profile["is_bulky"]
             is_strong_base = reag_profile["is_strong_base"]
             if deg == 0:
-                return _attach_medium_metadata(build_sn2_reaction(smiles, reagent), medium)
-            if is_bulky:
-                return _attach_medium_metadata(build_e2_reaction(smiles, reagent), medium)
-            if deg == 3:
+                res = build_sn2_reaction(smiles, active_reagent)
+            elif is_bulky:
+                res = build_e2_reaction(smiles, active_reagent)
+            elif deg == 3:
                 if is_strong_base:
-                    return _attach_medium_metadata(build_e2_reaction(smiles, reagent), medium)
-                res = build_sn1_reaction(smiles, reagent)
-                res["competing"] = "E1"
-                return _attach_medium_metadata(res, medium)
-            if deg == 2:
-                if is_strong_base:
-                    res = build_e2_reaction(smiles, reagent)
-                    res["competing"] = "SN2"
-                    return _attach_medium_metadata(res, medium)
-                if medium == "polar_protic":
-                    res = build_sn1_reaction(smiles, reagent)
+                    res = build_e2_reaction(smiles, active_reagent)
+                else:
+                    res = build_sn1_reaction(smiles, active_reagent)
                     res["competing"] = "E1"
-                    return _attach_medium_metadata(res, medium)
-                return _attach_medium_metadata(build_sn2_reaction(smiles, reagent), medium)
-            res = build_sn2_reaction(smiles, reagent)
-            if is_strong_base:
-                res["competing"] = "E2"
+            elif deg == 2:
+                if is_strong_base:
+                    res = build_e2_reaction(smiles, active_reagent)
+                    res["competing"] = "SN2"
+                elif medium == "polar_protic":
+                    res = build_sn1_reaction(smiles, active_reagent)
+                    res["competing"] = "E1"
+                else:
+                    res = build_sn2_reaction(smiles, active_reagent)
+            else:
+                res = build_sn2_reaction(smiles, active_reagent)
+                if is_strong_base:
+                    res["competing"] = "E2"
+            res["reactant_label"] = res["reactant_label"].replace(active_reagent, reagent, 1)
             return _attach_medium_metadata(res, medium)
 
-        return _attach_medium_metadata(build_sn2_reaction(smiles, reagent), medium)
+        res = build_sn2_reaction(smiles, active_reagent)
+        res["reactant_label"] = res["reactant_label"].replace(active_reagent, reagent, 1)
+        return _attach_medium_metadata(res, medium)
 
     # Gate manually selected mechanisms before building 3D coordinates
     check = validate_mechanism(smiles, reagent, rxn_type, medium)
@@ -1308,20 +1323,21 @@ def build_reaction(rxn_type: str, smiles: str, reagent: str = "[OH-]", medium: s
         raise ValueError(check["reason"])
 
     if rxn_type == "sn2":
-        res = build_sn2_reaction(smiles, reagent)
+        res = build_sn2_reaction(smiles, active_reagent)
     elif rxn_type == "sn1":
-        res = build_sn1_reaction(smiles, reagent)
+        res = build_sn1_reaction(smiles, active_reagent)
     elif rxn_type == "e2":
-        res = build_e2_reaction(smiles, reagent)
+        res = build_e2_reaction(smiles, active_reagent)
     elif rxn_type == "e1":
-        res = build_e1_reaction(smiles, reagent)
+        res = build_e1_reaction(smiles, active_reagent)
     elif rxn_type == "adn":
-        res = build_adn_reaction(smiles, reagent)
+        res = build_adn_reaction(smiles, active_reagent)
     elif rxn_type in ("ade", "ear"):
-        res = build_ade_reaction(smiles, reagent)
+        res = build_ade_reaction(smiles, active_reagent)
     elif rxn_type == "sear":
-        res = build_sear_reaction(smiles, reagent)
+        res = build_sear_reaction(smiles, active_reagent)
     else:
         raise ValueError(f"Unsupported reaction type: {rxn_type}")
 
+    res["reactant_label"] = res["reactant_label"].replace(active_reagent, reagent, 1)
     return _attach_medium_metadata(res, medium)
