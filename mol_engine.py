@@ -578,6 +578,9 @@ def build_e2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
         "breaking_bond": breaking_bonds[0],
         "breaking_bonds": breaking_bonds,
         "forming_bond": [nu_idx, h_beta],
+        "bond_order_track": {
+            f"{min(c_alpha, c_beta)}-{max(c_alpha, c_beta)}": [1.0, 1.5, 2.0],
+        },
         "target_atom": h_beta,
         "orbital": {"atom": c_beta, "axis": [ux_h, uy_h, uz_h], "type": "sigma_star"},
         "electron_transfers": [
@@ -626,7 +629,6 @@ def build_adn_reaction(smiles: str = "CC(=O)C", reagent: str = "[C-]#N") -> dict
     c_xyz = (c_p.x, c_p.y, c_p.z)
     u_co = _vec_norm(_vec_sub((o_p.x, o_p.y, o_p.z), c_xyz))
 
-    # Real carbonyl plane normal from C=O and one adjacent substituent
     other_n = next(
         (n.GetIdx() for n in mol.GetAtomWithIdx(c_idx).GetNeighbors() if n.GetIdx() != o_carb),
         None,
@@ -641,11 +643,9 @@ def build_adn_reaction(smiles: str = "CC(=O)C", reagent: str = "[C-]#N") -> dict
         n_raw = _vec_cross(u_co, (1.0, 0.0, 0.0))
     plane_n = _vec_norm(n_raw)
 
-    # Bürgi–Dunitz ~107° trajectory: sin(107°) along plane normal, cos(107°) away from O
     sin_bd = math.sin(math.radians(107.0))
-    cos_bd = math.cos(math.radians(107.0))  # negative (~ -0.292)
+    cos_bd = math.cos(math.radians(107.0))
 
-    # Evaluate both faces (+normal and -normal) and pick the less crowded side
     best_candidate = None
     for sign in (1.0, -1.0):
         atk_dir = _vec_norm((
@@ -681,7 +681,6 @@ def build_adn_reaction(smiles: str = "CC(=O)C", reagent: str = "[C-]#N") -> dict
 
     clash, r_atoms, bonds, nu_idx, reag_ids, nu_sym, nu_fc, nu_delta, atk_dir = best_candidate
 
-    # Pyramidalize the carbonyl substituents slightly away from the incoming nucleophile
     pyram_ids = _collect_substituent_ids(mol, c_idx, o_carb) | {o_carb}
     push_dir = (-atk_dir[0], -atk_dir[1], -atk_dir[2])
     p_atoms = []
@@ -711,6 +710,9 @@ def build_adn_reaction(smiles: str = "CC(=O)C", reagent: str = "[C-]#N") -> dict
         "breaking_bond": breaking_bonds[0],
         "breaking_bonds": breaking_bonds,
         "forming_bond": [nu_idx, c_idx],
+        "bond_order_track": {
+            f"{min(c_idx, o_carb)}-{max(c_idx, o_carb)}": [2.0, 1.5, 1.0],
+        },
         "target_atom": c_idx,
         "orbital": {"atom": c_idx, "axis": list(atk_dir), "type": "pi_star"},
         "electron_transfers": [
@@ -731,6 +733,105 @@ def build_adn_reaction(smiles: str = "CC(=O)C", reagent: str = "[C-]#N") -> dict
     }
 
 
+def _find_cc_double_bond(mol):
+    """Returns (c_more_sub, c_less_sub) for Markovnikov electrophilic addition."""
+    for bond in mol.GetBonds():
+        if bond.GetBondTypeAsDouble() == 2.0:
+            a1, a2 = bond.GetBeginAtom(), bond.GetEndAtom()
+            if a1.GetSymbol() == "C" and a2.GetSymbol() == "C":
+                c1_deg = sum(1 for n in a1.GetNeighbors() if n.GetSymbol() == "C")
+                c2_deg = sum(1 for n in a2.GetNeighbors() if n.GetSymbol() == "C")
+                if c1_deg >= c2_deg:
+                    return a1.GetIdx(), a2.GetIdx()
+                return a2.GetIdx(), a1.GetIdx()
+    return None, None
+
+
+def build_ade_reaction(smiles: str = "CC=C", reagent: str = "Br") -> dict:
+    """Electrophilic Addition (AdE / EAR) of H-X across an alkene (Markovnikov)."""
+    mol, conf, r_atoms, bonds = _mol_to_atoms_bonds(smiles)
+    c_pos_idx, c_h_idx = _find_cc_double_bond(mol)
+    if c_pos_idx is None:
+        raise ValueError("No C=C double bond found for Electrophilic Addition (try CC=C).")
+
+    c_pos_p = conf.GetAtomPosition(c_pos_idx)
+    c_h_p = conf.GetAtomPosition(c_h_idx)
+    c_pos_xyz = (c_pos_p.x, c_pos_p.y, c_pos_p.z)
+    c_h_xyz = (c_h_p.x, c_h_p.y, c_h_p.z)
+
+    v_cc = _vec_sub(c_pos_xyz, c_h_xyz)
+    nbr = next((n.GetIdx() for n in mol.GetAtomWithIdx(c_h_idx).GetNeighbors() if n.GetIdx() != c_pos_idx), None)
+    if nbr is not None:
+        np_pos = conf.GetAtomPosition(nbr)
+        n_raw = _vec_cross(v_cc, _vec_sub((np_pos.x, np_pos.y, np_pos.z), c_h_xyz))
+    else:
+        n_raw = _vec_cross(v_cc, (0.0, 0.0, 1.0))
+    if _vec_dot(n_raw, n_raw) < 1e-6:
+        n_raw = _vec_cross(v_cc, (1.0, 0.0, 0.0))
+    nx, ny, nz = _vec_norm(n_raw)
+
+    h_start = (c_h_xyz[0] + nx * 2.8, c_h_xyz[1] + ny * 2.8, c_h_xyz[2] + nz * 2.8)
+    h_end = (c_h_xyz[0] + nx * 1.09, c_h_xyz[1] + ny * 1.09, c_h_xyz[2] + nz * 1.09)
+
+    reag_smiles = reagent if reagent.startswith("[") else (f"H{reagent}" if reagent in HALOGENS else reagent)
+    x_idx, reag_ids, x_sym, _ = _append_reagent(
+        r_atoms, bonds, reag_smiles, h_start, away_dir=(nx, ny, nz)
+    )
+    h_reag_idx = next((a["id"] for a in r_atoms if a["id"] in reag_ids and a["symbol"] == "H"), x_idx)
+
+    h_delta = _vec_sub(h_end, (r_atoms[h_reag_idx]["x"], r_atoms[h_reag_idx]["y"], r_atoms[h_reag_idx]["z"]))
+    x_mid_target = (c_pos_xyz[0] + nx * 3.4, c_pos_xyz[1] + ny * 3.4, c_pos_xyz[2] + nz * 3.4)
+    x_end_target = (c_pos_xyz[0] + nx * 1.94, c_pos_xyz[1] + ny * 1.94, c_pos_xyz[2] + nz * 1.94)
+
+    i_atoms = []
+    for a in r_atoms:
+        x, y, z = a["x"], a["y"], a["z"]
+        if a["id"] == h_reag_idx:
+            x, y, z = x + h_delta[0], y + h_delta[1], z + h_delta[2]
+        elif a["id"] == x_idx:
+            x, y, z = x_mid_target
+        i_atoms.append({**a, "x": round(x, 4), "y": round(y, 4), "z": round(z, 4)})
+
+    p_atoms = []
+    for a in i_atoms:
+        x, y, z = a["x"], a["y"], a["z"]
+        if a["id"] == x_idx:
+            x, y, z = x_end_target
+        p_atoms.append({**a, "x": round(x, 4), "y": round(y, 4), "z": round(z, 4)})
+
+    bond_key = f"{min(c_pos_idx, c_h_idx)}-{max(c_pos_idx, c_h_idx)}"
+    breaking_bonds = [[h_reag_idx, x_idx]] if h_reag_idx != x_idx else []
+
+    return {
+        "type": "ade",
+        "reactants": r_atoms,
+        "intermediate": i_atoms,
+        "products": p_atoms,
+        "stages": [r_atoms, i_atoms, p_atoms],
+        "bonds": bonds,
+        "breaking_bond": breaking_bonds[0] if breaking_bonds else [c_pos_idx, c_h_idx],
+        "breaking_bonds": breaking_bonds,
+        "forming_bond": [x_idx, c_pos_idx],
+        "bond_order_track": {bond_key: [2.0, 1.0, 1.0]},
+        "target_atom": c_pos_idx,
+        "orbital": {"atom": c_pos_idx, "axis": [nx, ny, nz], "type": "empty_p"},
+        "electron_transfers": [
+            {"from": c_h_idx, "to": h_reag_idx, "start_t": 0.0, "end_t": 0.45},
+            {"from": x_idx, "to": c_pos_idx, "start_t": 0.55, "end_t": 0.95},
+        ],
+        "charge_track": {
+            str(c_pos_idx): [r_atoms[c_pos_idx]["charge"], 1.0, 0.08],
+            str(x_idx): [r_atoms[x_idx]["charge"], -1.0, -0.15],
+        },
+        "energy_profile": _compute_energy_profile(
+            r_atoms, p_atoms, breaking_bonds, [x_idx, c_pos_idx], i_atoms=i_atoms, sub_mol=mol
+        ),
+        "reactant_label": f"Step 1: {smiles} (π bond) attacks {reag_smiles}",
+        "ts_label": f"Intermediate: More-substituted Carbocation (C⁺) + {x_sym}⁻ (Markovnikov)",
+        "product_label": f"Step 2: {x_sym}⁻ attacks C⁺ → Markovnikov Product",
+    }
+
+
 def _select_sear_carbon(mol, r_atoms):
     """Picks the aromatic C-H with the most negative Gasteiger charge (highest electron density)."""
     ring_info = mol.GetRingInfo()
@@ -747,8 +848,7 @@ def _select_sear_carbon(mol, r_atoms):
         h_idx = next((n.GetIdx() for n in mol.GetAtomWithIdx(idx).GetNeighbors() if n.GetSymbol() == "H"), None)
         if h_idx is None:
             continue
-        q = r_atoms[idx]["charge"]
-        candidates.append((q, pos, idx, h_idx))
+        candidates.append((r_atoms[idx]["charge"], pos, idx, h_idx))
 
     if not candidates:
         return None, None, [], "none"
@@ -812,7 +912,7 @@ def build_sear_reaction(smiles: str = "c1ccccc1", reagent: str = "[NO2+]") -> di
         str(h_idx): [q_h0, (q_h0 + 1.0) / 2.0, 1.0],
     }
     for d_id in deloc_ids:
-        charge_track[str(d_id)] = [r_atoms[d_id]["charge"], 0.35, r_atoms[d_id]["charge"]]
+        charge_track[str(d_id)] = [r_atoms[d_id]["charge"], 0.33, r_atoms[d_id]["charge"]]
 
     breaking_bonds = [[c_idx, h_idx]]
 
@@ -828,6 +928,11 @@ def build_sear_reaction(smiles: str = "c1ccccc1", reagent: str = "[NO2+]") -> di
         "forming_bond": [e_idx, c_idx],
         "target_atom": c_idx,
         "orbital": {"atom": c_idx, "axis": [nx, ny, nz], "type": "pi"},
+        "resonance": {
+            "deloc_atoms": deloc_ids,
+            "avg_charge": 0.33,
+            "note": "Arenium σ-complex: +1 charge delocalized over ortho/para positions",
+        },
         "electron_transfers": [
             {"from": c_idx, "to": e_idx, "start_t": 0.0, "end_t": 0.5},
             {"from": h_idx, "to": c_idx, "start_t": 0.55, "end_t": 0.80},
@@ -842,8 +947,21 @@ def build_sear_reaction(smiles: str = "c1ccccc1", reagent: str = "[NO2+]") -> di
     }
 
 
-def build_reaction(rxn_type: str, smiles: str, reagent: str = "[OH-]") -> dict:
+def _classify_reagent_for_alkyl_halide(reagent: str):
+    """Classifies reagent into (is_bulky, is_strong_base)."""
+    rmol = Chem.MolFromSmiles(reagent)
+    if rmol is None:
+        return False, False
+    reag_fc = sum(a.GetFormalCharge() for a in rmol.GetAtoms())
+    is_strong_base = reag_fc < 0 and any(a.GetSymbol() in ("O", "N") for a in rmol.GetAtoms())
+    heavy_count = sum(1 for a in rmol.GetAtoms() if a.GetSymbol() != "H")
+    is_bulky = is_strong_base and heavy_count >= 5
+    return is_bulky, is_strong_base
+
+
+def build_reaction(rxn_type: str, smiles: str, reagent: str = "[OH-]", medium: str = "neutral") -> dict:
     rxn_type = rxn_type.lower()
+    medium = medium.lower()
 
     if rxn_type == "auto":
         mol = Chem.MolFromSmiles(smiles)
@@ -860,16 +978,40 @@ def build_reaction(rxn_type: str, smiles: str, reagent: str = "[OH-]") -> dict:
         if c_idx is not None and reag_fc <= 0:
             return build_adn_reaction(smiles, reagent)
 
-        try:
-            return build_sn2_reaction(smiles, reagent)
-        except ValueError as sn2_err:
-            err_msg = str(sn2_err).lower()
-            if "steric clash" in err_msg or "tertiary" in err_msg:
-                try:
+        cc_pos, _ = _find_cc_double_bond(mol)
+        if cc_pos is not None and reag_fc >= 0:
+            return build_ade_reaction(smiles, reagent)
+
+        lg_idx, c_alpha = _find_cx_bond(mol)
+        if lg_idx is not None:
+            deg = sum(1 for n in mol.GetAtomWithIdx(c_alpha).GetNeighbors() if n.GetSymbol() == "C")
+            is_bulky, is_strong_base = _classify_reagent_for_alkyl_halide(reagent)
+            if deg == 0:
+                return build_sn2_reaction(smiles, reagent)
+            if is_bulky:
+                return build_e2_reaction(smiles, reagent)
+            if deg == 3:
+                if is_strong_base:
                     return build_e2_reaction(smiles, reagent)
-                except ValueError:
-                    return build_sn1_reaction(smiles, reagent)
-            raise
+                res = build_sn1_reaction(smiles, reagent)
+                res["competing"] = "E1"
+                return res
+            if deg == 2:
+                if is_strong_base:
+                    res = build_e2_reaction(smiles, reagent)
+                    res["competing"] = "SN2"
+                    return res
+                if medium == "polar_protic":
+                    res = build_sn1_reaction(smiles, reagent)
+                    res["competing"] = "E1"
+                    return res
+                return build_sn2_reaction(smiles, reagent)
+            res = build_sn2_reaction(smiles, reagent)
+            if is_strong_base:
+                res["competing"] = "E2"
+            return res
+
+        return build_sn2_reaction(smiles, reagent)
 
     if rxn_type == "sn2":
         return build_sn2_reaction(smiles, reagent)
@@ -879,6 +1021,8 @@ def build_reaction(rxn_type: str, smiles: str, reagent: str = "[OH-]") -> dict:
         return build_e2_reaction(smiles, reagent)
     if rxn_type == "adn":
         return build_adn_reaction(smiles, reagent)
+    if rxn_type in ("ade", "ear"):
+        return build_ade_reaction(smiles, reagent)
     if rxn_type == "sear":
         return build_sear_reaction(smiles, reagent)
     raise ValueError(f"Unsupported reaction type: {rxn_type}")
