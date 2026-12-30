@@ -419,11 +419,12 @@ def build_sn2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
         "breaking_bond": breaking_bonds[0],
         "breaking_bonds": breaking_bonds,
         "forming_bond": [nu_idx, c_idx],
+        "bond_order_track": {},
         "target_atom": c_idx,
         "orbital": {"atom": c_idx, "axis": [-ux, -uy, -uz], "type": "sigma_star"},
         "electron_transfers": [
-            {"from": nu_idx, "to": c_idx},
-            {"from": c_idx, "to": lg_idx},
+            {"from": nu_idx, "to": c_idx, "count": 2},
+            {"from": c_idx, "to": lg_idx, "count": 2},
         ],
         "charge_track": {
             str(nu_idx): _nu_charge_track(nu_fc, r_atoms[nu_idx]["charge"]),
@@ -499,11 +500,12 @@ def build_sn1_reaction(smiles: str = "CC(C)(C)Br", reagent: str = "[OH-]") -> di
         "breaking_bond": breaking_bonds[0],
         "breaking_bonds": breaking_bonds,
         "forming_bond": [nu_idx, c_idx],
+        "bond_order_track": {},
         "target_atom": c_idx,
         "orbital": {"atom": c_idx, "axis": [ux, uy, uz], "type": "empty_p"},
         "electron_transfers": [
-            {"from": c_idx, "to": lg_idx, "start_t": 0.0, "end_t": 0.45},
-            {"from": nu_idx, "to": c_idx, "start_t": 0.55, "end_t": 0.95},
+            {"from": c_idx, "to": lg_idx, "start_t": 0.0, "end_t": 0.45, "count": 2},
+            {"from": nu_idx, "to": c_idx, "start_t": 0.55, "end_t": 0.95, "count": 2},
         ],
         "charge_track": {
             str(nu_idx): [q_nu_track[0], q_nu_track[0], q_nu_track[2]],
@@ -584,9 +586,9 @@ def build_e2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
         "target_atom": h_beta,
         "orbital": {"atom": c_beta, "axis": [ux_h, uy_h, uz_h], "type": "sigma_star"},
         "electron_transfers": [
-            {"from": nu_idx, "to": h_beta},
-            {"from": h_beta, "to": c_beta},
-            {"from": c_alpha, "to": lg_idx},
+            {"from": nu_idx, "to": h_beta, "count": 2},
+            {"from": h_beta, "to": c_beta, "count": 2},
+            {"from": c_alpha, "to": lg_idx, "count": 2},
         ],
         "charge_track": {
             str(nu_idx): _nu_charge_track(nu_fc, r_atoms[nu_idx]["charge"]),
@@ -599,6 +601,93 @@ def build_e2_reaction(smiles: str = "CCBr", reagent: str = "[OH-]") -> dict:
         "reactant_label": f"Reactants: {smiles} + {reagent} (anti-periplanar ~{int(dih_deg)}°)",
         "ts_label": f"Transition State: [{nu_sym}···H···C=C···{lg_sym}]",
         "product_label": f"Products: Alkene (C=C) + H–{nu_sym} + {lg_sym}⁻",
+    }
+
+
+def build_e1_reaction(smiles: str = "CC(C)(C)Br", reagent: str = "O") -> dict:
+    """Two-step E1 elimination: heterolysis to carbocation, then beta-H loss to alkene."""
+    mol, conf, r_atoms, bonds = _mol_to_atoms_bonds(smiles)
+    lg_idx, c_alpha = _find_cx_bond(mol)
+    if lg_idx is None:
+        raise ValueError("No C–X bond found for E1.")
+
+    best = None
+    for n in mol.GetAtomWithIdx(c_alpha).GetNeighbors():
+        if n.GetSymbol() == "C":
+            for h in n.GetNeighbors():
+                if h.GetSymbol() == "H":
+                    best = (n.GetIdx(), h.GetIdx())
+                    break
+        if best is not None:
+            break
+    if best is None:
+        raise ValueError("No β-hydrogen found for E1 elimination.")
+    c_beta, h_beta = best
+
+    lg_p = conf.GetAtomPosition(lg_idx)
+    ca_p = conf.GetAtomPosition(c_alpha)
+    hb_p = conf.GetAtomPosition(h_beta)
+    cb_p = conf.GetAtomPosition(c_beta)
+
+    ux_x, uy_x, uz_x = _vec_norm(_vec_sub((lg_p.x, lg_p.y, lg_p.z), (ca_p.x, ca_p.y, ca_p.z)))
+    ux_h, uy_h, uz_h = _vec_norm(_vec_sub((hb_p.x, hb_p.y, hb_p.z), (cb_p.x, cb_p.y, cb_p.z)))
+
+    start_target = (hb_p.x + ux_h * 2.1, hb_p.y + uy_h * 2.1, hb_p.z + uz_h * 2.1)
+    nu_idx, _, nu_sym, _ = _append_reagent(r_atoms, bonds, reagent, start_target, (ux_h, uy_h, uz_h))
+
+    flatten_ids = _collect_substituent_ids(mol, c_alpha, lg_idx)
+    i_atoms = []
+    for a in r_atoms:
+        x, y, z = a["x"], a["y"], a["z"]
+        if a["id"] == lg_idx:
+            x, y, z = ca_p.x + ux_x * 4.2, ca_p.y + uy_x * 4.2, ca_p.z + uz_x * 4.2
+        elif a["id"] in flatten_ids:
+            vx, vy, vz = x - ca_p.x, y - ca_p.y, z - ca_p.z
+            proj = vx * ux_x + vy * uy_x + vz * uz_x
+            x, y, z = x - proj * ux_x, y - proj * uy_x, z - proj * uz_x
+        i_atoms.append({**a, "x": round(x, 4), "y": round(y, 4), "z": round(z, 4)})
+
+    p_atoms = []
+    for a in i_atoms:
+        x, y, z = a["x"], a["y"], a["z"]
+        if a["id"] == h_beta:
+            x, y, z = hb_p.x + ux_h * 0.9, hb_p.y + uy_h * 0.9, hb_p.z + uz_h * 0.9
+        p_atoms.append({**a, "x": round(x, 4), "y": round(y, 4), "z": round(z, 4)})
+
+    lg_sym = mol.GetAtomWithIdx(lg_idx).GetSymbol()
+    cc_key = f"{min(c_alpha, c_beta)}-{max(c_alpha, c_beta)}"
+    breaking_bonds = [[c_alpha, lg_idx], [c_beta, h_beta]]
+
+    return {
+        "type": "e1",
+        "reactants": r_atoms,
+        "intermediate": i_atoms,
+        "products": p_atoms,
+        "stages": [r_atoms, i_atoms, p_atoms],
+        "bonds": bonds,
+        "breaking_bond": breaking_bonds[0],
+        "breaking_bonds": breaking_bonds,
+        "forming_bond": [nu_idx, h_beta],
+        "bond_order_track": {cc_key: [1.0, 1.0, 2.0]},
+        "hyperconjugation_bonds": [[c_beta, h_beta]],
+        "target_atom": c_alpha,
+        "orbital": {"atom": c_alpha, "axis": [ux_x, uy_x, uz_x], "type": "empty_p"},
+        "electron_transfers": [
+            {"from": c_alpha, "to": lg_idx, "start_t": 0.0, "end_t": 0.45, "count": 2},
+            {"from": nu_idx, "to": h_beta, "start_t": 0.55, "end_t": 0.90, "count": 2},
+            {"from": h_beta, "to": c_beta, "start_t": 0.60, "end_t": 0.95, "count": 2},
+        ],
+        "charge_track": {
+            str(c_alpha): [max(0.1, r_atoms[c_alpha]["charge"]), 1.0, 0.05],
+            str(lg_idx): [min(-0.1, r_atoms[lg_idx]["charge"]), -1.0, -1.0],
+            str(h_beta): [r_atoms[h_beta]["charge"], 0.25, 0.0],
+        },
+        "energy_profile": _compute_energy_profile(
+            r_atoms, p_atoms, breaking_bonds, [nu_idx, h_beta], i_atoms=i_atoms, sub_mol=mol
+        ),
+        "reactant_label": f"Step 1: {smiles} (C–{lg_sym} heterolysis)",
+        "ts_label": f"Intermediate: Planar sp² Carbocation (C⁺) + {lg_sym}⁻ (hyperconjugation)",
+        "product_label": f"Step 2: {nu_sym} abstracts β-H → Alkene (C=C) + {lg_sym}⁻",
     }
 
 
@@ -635,8 +724,7 @@ def build_adn_reaction(smiles: str = "CC(=O)C", reagent: str = "[C-]#N") -> dict
     )
     if other_n is not None:
         np_pos = conf.GetAtomPosition(other_n)
-        v_sub = _vec_sub((np_pos.x, np_pos.y, np_pos.z), c_xyz)
-        n_raw = _vec_cross(u_co, v_sub)
+        n_raw = _vec_cross(u_co, _vec_sub((np_pos.x, np_pos.y, np_pos.z), c_xyz))
     else:
         n_raw = _vec_cross(u_co, (0.0, 0.0, 1.0))
     if _vec_dot(n_raw, n_raw) < 1e-6:
@@ -666,12 +754,7 @@ def build_adn_reaction(smiles: str = "CC(=O)C", reagent: str = "[C-]#N") -> dict
             raise ValueError(f"'{reagent}' is an electrophile (formal charge +{nu_fc}), not a nucleophile for AdN.")
 
         ts_atoms = [
-            {
-                **a,
-                "x": a["x"] + nu_delta[0],
-                "y": a["y"] + nu_delta[1],
-                "z": a["z"] + nu_delta[2],
-            }
+            {**a, "x": a["x"] + nu_delta[0], "y": a["y"] + nu_delta[1], "z": a["z"] + nu_delta[2]}
             if a["id"] in reag_ids else a
             for a in cand_atoms
         ]
@@ -716,8 +799,8 @@ def build_adn_reaction(smiles: str = "CC(=O)C", reagent: str = "[C-]#N") -> dict
         "target_atom": c_idx,
         "orbital": {"atom": c_idx, "axis": list(atk_dir), "type": "pi_star"},
         "electron_transfers": [
-            {"from": nu_idx, "to": c_idx},
-            {"from": c_idx, "to": o_carb},
+            {"from": nu_idx, "to": c_idx, "count": 2},
+            {"from": c_idx, "to": o_carb, "count": 2},
         ],
         "charge_track": {
             str(nu_idx): _nu_charge_track(nu_fc, r_atoms[nu_idx]["charge"]),
@@ -816,8 +899,8 @@ def build_ade_reaction(smiles: str = "CC=C", reagent: str = "Br") -> dict:
         "target_atom": c_pos_idx,
         "orbital": {"atom": c_pos_idx, "axis": [nx, ny, nz], "type": "empty_p"},
         "electron_transfers": [
-            {"from": c_h_idx, "to": h_reag_idx, "start_t": 0.0, "end_t": 0.45},
-            {"from": x_idx, "to": c_pos_idx, "start_t": 0.55, "end_t": 0.95},
+            {"from": c_h_idx, "to": h_reag_idx, "start_t": 0.0, "end_t": 0.45, "count": 2},
+            {"from": x_idx, "to": c_pos_idx, "start_t": 0.55, "end_t": 0.95, "count": 2},
         ],
         "charge_track": {
             str(c_pos_idx): [r_atoms[c_pos_idx]["charge"], 1.0, 0.08],
@@ -914,6 +997,12 @@ def build_sear_reaction(smiles: str = "c1ccccc1", reagent: str = "[NO2+]") -> di
     for d_id in deloc_ids:
         charge_track[str(d_id)] = [r_atoms[d_id]["charge"], 0.33, r_atoms[d_id]["charge"]]
 
+    ring_bond_track = {}
+    for b in bonds:
+        if b["start"] in deloc_ids or b["end"] in deloc_ids:
+            key = f"{min(b['start'], b['end'])}-{max(b['start'], b['end'])}"
+            ring_bond_track[key] = [b["order"], 1.5, b["order"]]
+
     breaking_bonds = [[c_idx, h_idx]]
 
     return {
@@ -926,6 +1015,7 @@ def build_sear_reaction(smiles: str = "c1ccccc1", reagent: str = "[NO2+]") -> di
         "breaking_bond": breaking_bonds[0],
         "breaking_bonds": breaking_bonds,
         "forming_bond": [e_idx, c_idx],
+        "bond_order_track": ring_bond_track,
         "target_atom": c_idx,
         "orbital": {"atom": c_idx, "axis": [nx, ny, nz], "type": "pi"},
         "resonance": {
@@ -934,8 +1024,8 @@ def build_sear_reaction(smiles: str = "c1ccccc1", reagent: str = "[NO2+]") -> di
             "note": "Arenium σ-complex: +1 charge delocalized over ortho/para positions",
         },
         "electron_transfers": [
-            {"from": c_idx, "to": e_idx, "start_t": 0.0, "end_t": 0.5},
-            {"from": h_idx, "to": c_idx, "start_t": 0.55, "end_t": 0.80},
+            {"from": c_idx, "to": e_idx, "start_t": 0.0, "end_t": 0.5, "count": 2},
+            {"from": h_idx, "to": c_idx, "start_t": 0.55, "end_t": 0.80, "count": 2},
         ],
         "charge_track": charge_track,
         "energy_profile": _compute_energy_profile(
@@ -1019,6 +1109,8 @@ def build_reaction(rxn_type: str, smiles: str, reagent: str = "[OH-]", medium: s
         return build_sn1_reaction(smiles, reagent)
     if rxn_type == "e2":
         return build_e2_reaction(smiles, reagent)
+    if rxn_type == "e1":
+        return build_e1_reaction(smiles, reagent)
     if rxn_type == "adn":
         return build_adn_reaction(smiles, reagent)
     if rxn_type in ("ade", "ear"):
