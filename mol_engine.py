@@ -80,14 +80,29 @@ def _rotate_vec(v, src_dir, dst_dir):
     )
 
 
+SPECTATOR_CATIONS = {3, 11, 19}  # Li+, Na+, K+
+
 def classify_reagent(smiles: str, medium: str = "neutral") -> dict:
     """Dynamically classifies reagent capabilities from its RDKit molecular graph."""
     mol = Chem.MolFromSmiles(smiles)
     if mol is None:
         return {"valid": False, "error": f"Invalid reagent SMILES: {smiles}"}
 
-    atoms = list(mol.GetAtoms())
-    formal_charge = Chem.GetFormalCharge(mol)
+    # Split salts/counterions (e.g. [K+].[OH-] -> [K+], [OH-])
+    frags = Chem.GetMolFrags(mol, asMols=True)
+    active_frags = [
+        f for f in frags
+        if not (
+            f.GetNumAtoms() == 1
+            and f.GetAtomWithIdx(0).GetAtomicNum() in SPECTATOR_CATIONS
+            and f.GetAtomWithIdx(0).GetFormalCharge() > 0
+        )
+    ] or list(frags)
+
+    # Pick the most negatively charged (or primary) reactive fragment
+    active_mol = min(active_frags, key=lambda f: Chem.GetFormalCharge(f))
+    atoms = list(active_mol.GetAtoms())
+    formal_charge = Chem.GetFormalCharge(active_mol)
     heavy_count = sum(1 for a in atoms if a.GetSymbol() != "H")
 
     is_metal_reducer = (
@@ -113,6 +128,7 @@ def classify_reagent(smiles: str, medium: str = "neutral") -> dict:
     return {
         "valid": True,
         "smiles": smiles,
+        "active_smiles": Chem.MolToSmiles(active_mol),
         "formal_charge": formal_charge,
         "is_metal_reducer": is_metal_reducer,
         "is_hydride": is_hydride,
@@ -122,7 +138,6 @@ def classify_reagent(smiles: str, medium: str = "neutral") -> dict:
         "is_electrophile": is_electrophile,
         "medium": medium,
     }
-
 
 def validate_mechanism(sub_smiles: str, reag_smiles: str, rxn_type: str, medium: str = "neutral") -> dict:
     """Validates substrate/reagent/medium compatibility before building 3D geometry."""
