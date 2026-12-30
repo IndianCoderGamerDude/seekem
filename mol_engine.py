@@ -6,6 +6,9 @@ from rdkit.Chem import AllChem, rdMolTransforms
 
 HALOGENS = {"F", "Cl", "Br", "I"}
 
+# Metals that typically act as electron-donating reducing agents rather than Brønsted bases
+REDUCING_METALS = {3, 11, 12, 13, 19, 20, 26, 30, 50}  # Li, Na, Mg, Al, K, Ca, Fe, Zn, Sn
+
 # Approximate van der Waals radii (Å) for real 3D steric clash detection
 VDW_RADII = {
     "H": 1.20, "C": 1.70, "N": 1.55, "O": 1.52,
@@ -67,6 +70,114 @@ def _rotate_vec(v, src_dir, dst_dir):
         v[1] + cv[1] + ccv[1] * k,
         v[2] + cv[2] + ccv[2] * k,
     )
+
+
+def classify_reagent(smiles: str, medium: str = "neutral") -> dict:
+    """Dynamically classifies reagent capabilities from its RDKit molecular graph."""
+    mol = Chem.MolFromSmiles(smiles)
+    if mol is None:
+        return {"valid": False, "error": f"Invalid reagent SMILES: {smiles}"}
+
+    atoms = list(mol.GetAtoms())
+    formal_charge = Chem.GetFormalCharge(mol)
+    heavy_count = sum(1 for a in atoms if a.GetSymbol() != "H")
+
+    is_metal_reducer = (
+        len(atoms) == 1
+        and atoms[0].GetAtomicNum() in REDUCING_METALS
+        and atoms[0].GetFormalCharge() == 0
+    )
+    has_lone_pair_donor = any(
+        a.GetAtomicNum() in {7, 8, 15, 16} and a.GetTotalValence() < 4
+        for a in atoms
+    )
+    is_hydride = any(a.GetAtomicNum() == 1 and a.GetFormalCharge() == -1 for a in atoms)
+    is_raw_strong_base = (formal_charge < 0 and has_lone_pair_donor) or is_hydride
+    is_nucleophile = (formal_charge < 0 and not is_metal_reducer) or is_hydride or (
+        formal_charge == 0 and has_lone_pair_donor and not is_metal_reducer
+    )
+    is_electrophile = formal_charge > 0 and not is_metal_reducer
+
+    # Strong bases are quenched/protonated in acidic medium
+    effective_strong_base = False if medium == "acidic" else is_raw_strong_base
+    is_bulky = effective_strong_base and heavy_count >= 5
+
+    return {
+        "valid": True,
+        "smiles": smiles,
+        "formal_charge": formal_charge,
+        "is_metal_reducer": is_metal_reducer,
+        "is_hydride": is_hydride,
+        "is_strong_base": effective_strong_base,
+        "is_bulky": is_bulky,
+        "is_nucleophile": is_nucleophile,
+        "is_electrophile": is_electrophile,
+        "medium": medium,
+    }
+
+
+def validate_mechanism(sub_smiles: str, reag_smiles: str, rxn_type: str, medium: str = "neutral") -> dict:
+    """Validates basic substrate/reagent/medium compatibility before building 3D geometry."""
+    sub = Chem.MolFromSmiles(sub_smiles)
+    if sub is None:
+        return {"ok": False, "reason": f"Invalid substrate SMILES: {sub_smiles}"}
+
+    reag = classify_reagent(reag_smiles, medium)
+    if not reag["valid"]:
+        return {"ok": False, "reason": reag["error"]}
+
+    # Dynamic SMARTS motif checks (no hardcoded molecule names)
+    is_vicinal_dihalide = sub.HasSubstructMatch(Chem.MolFromSmarts("[C]([F,Cl,Br,I])-[C]([F,Cl,Br,I])"))
+    has_cx = sub.HasSubstructMatch(Chem.MolFromSmarts("[C]-[F,Cl,Br,I]"))
+    has_beta_h = sub.HasSubstructMatch(Chem.MolFromSmarts("[C;H1,H2,H3]-[C]-[F,Cl,Br,I]"))
+
+    if reag["is_metal_reducer"]:
+        if rxn_type == "e2":
+            if is_vicinal_dihalide:
+                return {
+                    "ok": False,
+                    "reason": (
+                        f"'{reag_smiles}' is a metallic reducing agent, not a Brønsted base. "
+                        "With a vicinal dihalide, it performs reductive debromination (SET) instead of E2."
+                    ),
+                }
+            return {
+                "ok": False,
+                "reason": (
+                    f"'{reag_smiles}' is a metallic reducing agent, not a Brønsted base—classic E2 "
+                    "does not occur on a monohalide with this reagent."
+                ),
+            }
+        if rxn_type in ("sn2", "sn1", "e1", "adn"):
+            return {
+                "ok": False,
+                "reason": (
+                    f"'{reag_smiles}' is a metallic reducing agent (electron donor), not a standard "
+                    f"nucleophile/base for {rxn_type.upper()}."
+                ),
+            }
+
+    if rxn_type == "e2":
+        if medium == "acidic":
+            return {
+                "ok": False,
+                "reason": "Classic E2 requires a strong base, which is quenched/protonated in an acidic medium.",
+            }
+        if not reag["is_strong_base"] and reag["formal_charge"] <= 0:
+            return {
+                "ok": False,
+                "reason": (
+                    f"'{reag_smiles}' lacks sufficient Brønsted basicity (negative donor or hydride) "
+                    "for a concerted E2 elimination."
+                ),
+            }
+        if not (has_cx and has_beta_h):
+            return {
+                "ok": False,
+                "reason": "Substrate lacks a leaving group (C–X) with a β-hydrogen required for E2.",
+            }
+
+    return {"ok": True, "reagent_profile": reag}
 
 
 @lru_cache(maxsize=64)
@@ -1037,16 +1148,12 @@ def build_sear_reaction(smiles: str = "c1ccccc1", reagent: str = "[NO2+]") -> di
     }
 
 
-def _classify_reagent_for_alkyl_halide(reagent: str):
-    """Classifies reagent into (is_bulky, is_strong_base)."""
-    rmol = Chem.MolFromSmiles(reagent)
-    if rmol is None:
+def _classify_reagent_for_alkyl_halide(reagent: str, medium: str = "neutral"):
+    """Classifies reagent into (is_bulky, is_strong_base) via classify_reagent."""
+    profile = classify_reagent(reagent, medium)
+    if not profile["valid"]:
         return False, False
-    reag_fc = sum(a.GetFormalCharge() for a in rmol.GetAtoms())
-    is_strong_base = reag_fc < 0 and any(a.GetSymbol() in ("O", "N") for a in rmol.GetAtoms())
-    heavy_count = sum(1 for a in rmol.GetAtoms() if a.GetSymbol() != "H")
-    is_bulky = is_strong_base and heavy_count >= 5
-    return is_bulky, is_strong_base
+    return profile["is_bulky"], profile["is_strong_base"]
 
 
 def build_reaction(rxn_type: str, smiles: str, reagent: str = "[OH-]", medium: str = "neutral") -> dict:
@@ -1055,27 +1162,39 @@ def build_reaction(rxn_type: str, smiles: str, reagent: str = "[OH-]", medium: s
 
     if rxn_type == "auto":
         mol = Chem.MolFromSmiles(smiles)
-        reag = Chem.MolFromSmiles(reagent)
-        if mol is None or reag is None:
+        reag_profile = classify_reagent(reagent, medium)
+        if mol is None or not reag_profile["valid"]:
             raise ValueError("Invalid substrate or reagent SMILES.")
 
+        if reag_profile["is_metal_reducer"]:
+            is_vicinal = mol.HasSubstructMatch(Chem.MolFromSmarts("[C]([F,Cl,Br,I])-[C]([F,Cl,Br,I])"))
+            if is_vicinal:
+                raise ValueError(
+                    f"'{reagent}' with a vicinal dihalide performs reductive debromination (SET), "
+                    "which is not yet animated."
+                )
+            raise ValueError(
+                f"'{reagent}' is a metallic reducing agent (electron donor), not a standard "
+                "nucleophile/base/electrophile for the built-in mechanisms."
+            )
+
         has_arom = any(a.GetIsAromatic() for a in mol.GetAtoms())
-        reag_fc = sum(a.GetFormalCharge() for a in reag.GetAtoms())
-        if has_arom and reag_fc > 0:
+        if has_arom and reag_profile["is_electrophile"]:
             return build_sear_reaction(smiles, reagent)
 
         c_idx, _, _ = _find_carbonyl(mol)
-        if c_idx is not None and reag_fc <= 0:
+        if c_idx is not None and reag_profile["formal_charge"] <= 0:
             return build_adn_reaction(smiles, reagent)
 
         cc_pos, _ = _find_cc_double_bond(mol)
-        if cc_pos is not None and reag_fc >= 0:
+        if cc_pos is not None and reag_profile["formal_charge"] >= 0:
             return build_ade_reaction(smiles, reagent)
 
         lg_idx, c_alpha = _find_cx_bond(mol)
         if lg_idx is not None:
             deg = sum(1 for n in mol.GetAtomWithIdx(c_alpha).GetNeighbors() if n.GetSymbol() == "C")
-            is_bulky, is_strong_base = _classify_reagent_for_alkyl_halide(reagent)
+            is_bulky = reag_profile["is_bulky"]
+            is_strong_base = reag_profile["is_strong_base"]
             if deg == 0:
                 return build_sn2_reaction(smiles, reagent)
             if is_bulky:
@@ -1102,6 +1221,11 @@ def build_reaction(rxn_type: str, smiles: str, reagent: str = "[OH-]", medium: s
             return res
 
         return build_sn2_reaction(smiles, reagent)
+
+    # Gate manually selected mechanisms before building 3D coordinates
+    check = validate_mechanism(smiles, reagent, rxn_type, medium)
+    if not check["ok"]:
+        raise ValueError(check["reason"])
 
     if rxn_type == "sn2":
         return build_sn2_reaction(smiles, reagent)
